@@ -28,10 +28,12 @@ Documentation:
 - [design/cursors](design/cursors): the agent's cursors: Leaflet (a leaf) and Pumpkin (a plain orange arrow)
 
 ```sh
-cargo build --release
-target/release/autumn-air            # menu: Start / Settings / Quit
-target/release/autumn-air --help
+./run.sh                 # builds it the first time, then starts it: Start / Settings / Quit
+./run.sh --auto-start    # every option is passed on; see ./run.sh --help
 ```
+
+`run.sh` needs [Rust](https://rustup.rs). It finds strata-autumn-edition if it is next to this folder, in `$STRATA_ROOT`
+or in `~/strata-autumn-edition`. To build by hand: `cargo build --release`, then `target/release/autumn-air`.
 
 Crates: `air-core` (settings, tools, the agent loop, the backend), `air-stage` (everything that is drawn),
 `air-desktop` (the platform layer: Wayland overlay, screen capture, input), `air-speech` (Whisper on the CPU),

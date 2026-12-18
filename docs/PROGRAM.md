@@ -36,6 +36,11 @@ autumn_air/
 
 ## Running
 
+`./run.sh` in the repository builds the program the first time (a few minutes) and starts it; everything you give it
+is passed on, so `./run.sh --auto-start` is the same as `autumn-air --auto-start` below. It also looks for
+strata-autumn-edition in a folder called `strata-autumn-edition` (or `Strata-Laminated`) next to the repository or one
+level above it, so that needs no setting.
+
 ```sh
 autumn-air                 # the companion in the middle of the screen: Start, Settings, Quit
 autumn-air --auto-start    # start the backend at once
