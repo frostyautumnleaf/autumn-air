@@ -11,7 +11,8 @@
   video, so a model without a vision projector is refused with a message. Dense Qwen3.5 models work since
   strata-autumn-edition gained dense Qwen3.5 support; the 4B is fine to try, a bigger model is better at
   pointing at things.
-- an NVIDIA GPU for Strata (the backend's requirement, not Autumn Air's).
+- an NVIDIA GPU for Strata (the backend's requirement, not Autumn Air's). The video is made and read on the GPU
+  (see "The video is made and read on the GPU" below); Autumn Air's own part of that needs any Vulkan GPU.
 - for speech: a microphone. The Whisper model (`base.en`, 60 MB by default) is downloaded into the Autumn Air
   folder the first time it is needed. It runs on the CPU only, so the GPU stays with the agent.
 
@@ -52,9 +53,10 @@ shuts the backend down and the companion returns to the middle of the screen. Th
 the agent is about to click or type, so the keyboard goes to the app and not to the panel.
 
 **Settings**: companion (Mistral, Drift), the agent's cursor (Leaflet, Pumpkin), AI model, screen, video
-frames a second, video size (the screen's own size by default), context size, KV cache type (fp8 default), requests kept, speech on/off,
-Whisper model, microphone, whether the agent may click and type, the model folder, and where
-strata-autumn-edition is.
+frames a second, video size (the screen's own size by default), whether the video is made on the GPU (on by default), context size, KV cache type (fp8 default), requests kept, speech on/off,
+Whisper model, microphone, whether the agent may click and type, whether the text it writes on the screen has a dark box
+and an amber outline behind it (**off** by default: only the letters, with a soft shadow; `[agent] text_frame` in
+`config.toml`), the model folder, and where strata-autumn-edition is.
 
 ## How it works
 
@@ -73,6 +75,35 @@ of video, so a small context size is enough.
 The video part is a `video_frames` content part (`[{"t": seconds, "jpeg": base64}]`), added to
 strata-autumn-edition for this. Frames come from the compositor (wlr-screencopy on sway-like compositors; on
 KDE and GNOME the screen sharing portal, which asks you once) and are never stored.
+
+### The video is made and read on the GPU
+
+From the screen to the model's patch embeddings the pixels stay on the graphics card; the processor only moves
+compressed bytes.
+
+1. **Autumn Air** (`crates/air-desktop/src/gpujpeg.rs`, Vulkan through wgpu, so it is the same on NVIDIA, AMD and
+   Intel): the captured frame goes to the card as it is. Compute shaders average the pixels into the target size (a
+   no-op at the screen's own size), convert to Y'CbCr (4:4:4), run the 8x8 DCT and the quantisation, and do the Huffman
+   coding in parallel (one invocation per restart interval; the pieces are then joined with the RSTn markers). The
+   processor writes the JPEG headers and reads the finished picture back: 1920x1080 takes about 1.5 ms (the CPU
+   encoder: 36 ms). Pictures are larger than the CPU encoder's (4:4:4 and the restart markers: 65 KB against 37 KB
+   for a desktop) and a little closer to the original (PSNR 56 dB against 52 dB on the test desktop).
+2. **strata-vision** (the picture reader of strata-autumn-edition, `terminal/tools/vision/own`): the JPEG is
+   decoded by nvJPEG on the GPU (`gpu_jpeg.cu`; the GPU Huffman backend), and the patch matrix of the vision tower is
+   built from the decoded pixels by a kernel (`k_patchify_rgb8`), so the frame never visits the host. The result is
+   the same embeddings as the CPU preparation to within the decoders' rounding (cosine similarity 0.99999 per token).
+   Frames whose size needs resizing (not a multiple of 32) and builds without nvJPEG use the CPU path as before. The
+   reader also sleeps while the card works (`cudaDeviceScheduleBlockingSync`) instead of spinning a core.
+
+With no usable GPU (no Vulkan driver, or only a software device such as llvmpipe), with **Settings > Make the video on
+the GPU** off (`[video] gpu = false`), or when a frame cannot be made on the card (a picture too noisy for the
+buffers), the CPU makes that frame the way it did before. The log says which: `video frames are made on the GPU: <card>`
+or `video frames are made on the CPU: <why>`. Windows (DX12) and macOS (Metal) use the same shaders through wgpu but are
+untested.
+
+What still uses the processor: the compositor's copy of the screen into shared memory, one upload of the frame, the
+base64/JSON/HTTP hop to the backend, and the strata-vision host thread that issues the vision tower's kernel launches
+(about a fifth of a core at one frame pair per step).
 
 Speech: the microphone is read at 16 kHz mono, an energy detector with hysteresis finds the start and end of
 an utterance, Whisper (CPU) turns it into text, and the text arrives with the second the speech started and

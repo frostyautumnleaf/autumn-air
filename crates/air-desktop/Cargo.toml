@@ -6,7 +6,10 @@ description = "Autumn Air desktop presence: click-through companion overlay, an 
 license.workspace = true
 
 [features]
-default = ["portal"]
+default = ["portal", "gpu"]
+# the video frames (resize, colour conversion, JPEG compression) are made on the GPU through Vulkan (wgpu compute shaders); without it, or on a machine with
+# no GPU, the same frames are made on the CPU
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 # screen capture through xdg-desktop-portal and PipeWire (KDE Plasma, GNOME); needs the PipeWire development files
 portal = ["dep:ashpd", "dep:pipewire", "dep:tokio"]
 
@@ -16,6 +19,9 @@ air-stage = { path = "../air-stage" }
 resvg = "0.47"
 log = "0.4"
 jpeg-encoder = "0.6"
+wgpu = { version = "31", default-features = false, features = ["vulkan", "wgsl", "std"], optional = true }
+pollster = { version = "0.4", optional = true }
+bytemuck = { version = "1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = "0.21"
@@ -31,9 +37,14 @@ memmap2 = "0.9"
 rustix = { version = "1", features = ["fs", "shm"] }
 
 [target."cfg(windows)".dependencies]
+wgpu = { version = "31", default-features = false, features = ["dx12"], optional = true }
 windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_Pointer", "Win32_UI_Controls", "Win32_System_LibraryLoader", "Win32_UI_HiDpi"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["metal"], optional = true }
 core-foundation = "0.10.1"
 core-graphics = { version = "0.25.0", features = ["elcapitan"] }
 libc = "0.2.191"
+
+[dev-dependencies]
+jpeg-decoder = "0.3"

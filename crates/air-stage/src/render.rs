@@ -102,6 +102,8 @@ pub struct Stage {
     pub fonts: Rc<Fonts>,
     art: CursorArt,
     pub cursor_id: String,
+    /// draw a background and an outline behind the agent's text boxes
+    pub text_frame: bool,
     last: Snapshot,
     pub size: (f32, f32),
     /// the next `damage` reports the whole screen
@@ -120,7 +122,7 @@ fn q(v: f32) -> i64 {
 
 impl Stage {
     pub fn new(fonts: Rc<Fonts>, cursor_id: &str, size: (f32, f32)) -> Stage {
-        Stage { fonts, art: CursorArt::default(), cursor_id: cursor_id.to_string(), last: Snapshot::default(), size, all: false }
+        Stage { fonts, art: CursorArt::default(), cursor_id: cursor_id.to_string(), text_frame: false, last: Snapshot::default(), size, all: false }
     }
 
     fn text_layout(&self, t: &TextBox, unit: f32) -> (Vec<(usize, String)>, f32, f32) {
@@ -312,9 +314,11 @@ impl Stage {
         let (lines, px, lh) = self.text_layout(t, unit);
         let (w, h) = self.text_extent(t, unit);
         let pad = BOX_PAD * unit;
-        if let Some(p) = rrect_path(origin.0, origin.1, w, h, 10.0 * unit) {
-            out.fill_path(&p, &paint([34, 20, 13, 222]), FillRule::Winding, tf, None);
-            out.stroke_path(&p, &paint([242, 163, 58, 200]), &sk::Stroke { width: 1.6, ..Default::default() }, tf, None);
+        if self.text_frame {
+            if let Some(p) = rrect_path(origin.0, origin.1, w, h, 10.0 * unit) {
+                out.fill_path(&p, &paint([34, 20, 13, 222]), FillRule::Winding, tf, None);
+                out.stroke_path(&p, &paint([242, 163, 58, 200]), &sk::Stroke { width: 1.6, ..Default::default() }, tf, None);
+            }
         }
         // glyphs are drawn at buffer pixels: the pixmap holds `rect` scaled
         let to_px = |v: P| ((v.0 - rect.x as f32) * scale, (v.1 - rect.y as f32) * scale);
@@ -325,6 +329,12 @@ impl Stage {
             let n = t.shown.saturating_sub(*start).min(l.chars().count());
             let head: String = l.chars().take(n).collect();
             let (x, y) = to_px((origin.0 + pad, origin.1 + pad + i as f32 * lh + px * 0.82));
+            if !self.text_frame {
+                // no box behind the letters: a soft dark shadow keeps them readable on any picture
+                for (dx, dy, a) in [(0.0, 0.0, 70u8), (1.4, 1.8, 150), (-0.8, 1.2, 70), (0.8, -0.6, 50)] {
+                    self.fonts.draw(out, x + dx * scale, y + dy * scale, &head, px * scale, [14, 9, 6, a], t.thickness);
+                }
+            }
             self.fonts.draw(out, x, y, &head, px * scale, t.color.0, t.thickness);
         }
     }

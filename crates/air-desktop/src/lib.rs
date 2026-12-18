@@ -7,6 +7,10 @@
 //!
 //! `sprite` is shared by every platform. The Wayland pieces are in `wayland`.
 pub mod frames;
+#[cfg(feature = "gpu")]
+mod gpujpeg;
+#[cfg(feature = "gpu")]
+mod gpujpeg_tables;
 pub mod input;
 pub mod script;
 pub mod sprite;

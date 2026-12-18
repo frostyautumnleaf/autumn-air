@@ -6,8 +6,10 @@ acts with a cursor of its own, so your mouse stays yours.
 - **Starts in the middle of the screen** as the Mistral companion with Start, Settings and Quit.
 - **Start** launches the inference backend ([strata-autumn-edition](https://github.com/frostyautumnleaf/strata-autumn-edition))
   with the chosen model; the companion floats to the top middle of the screen.
-- **The model sees a live video of the desktop** (24 frames a second by default) and **hears you**: speech is
-  turned into text by Whisper on the CPU and arrives together with the video, stamped with when you spoke.
+- **The model sees a live video of the desktop** (24 frames a second by default, the screen's own size) and **hears you**:
+  speech is turned into text by Whisper on the CPU and arrives together with the video, stamped with when you spoke.
+  The video is made on the GPU (Vulkan compute shaders do the JPEG compression) and read on the GPU (nvJPEG and a patch
+  kernel in strata-autumn-edition's picture reader); there is a CPU fallback.
 - **It can act**: wait, click, hold, drag, draw (with named drawings it can edit), take screenshots, write
   on the screen (streamed letter by letter with a quill), and type into the app you are using. Any
   number of these can be chained in one answer, with a delay between them. With several monitors it can

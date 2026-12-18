@@ -130,7 +130,8 @@ impl App {
         let mut director = Director::new(geo, Box::new(FontMetrics(fonts.clone())));
         director.text_cps = cfg.agent.text_cps;
         director.type_cps = cfg.agent.type_cps;
-        let stage = Stage::new(fonts.clone(), &cfg.cursor, size);
+        let mut stage = Stage::new(fonts.clone(), &cfg.cursor, size);
+        stage.text_frame = cfg.agent.text_frame;
         let mut desk = Desk::new(paths.screenshots());
         desk.allow = cfg.agent.allow_input && !opts.no_input;
         Ok(App {
@@ -281,7 +282,7 @@ impl App {
 
     /// Start watching the monitor the agent is on.
     fn open_capture(&mut self, notes: &mut Vec<String>) -> Option<CaptureHandle> {
-        let enc = EncodeCfg { max_side: self.cfg.video.max_side, quality: self.cfg.video.jpeg_quality, token_budget: self.cfg.video.token_budget, fps: self.cfg.video.fps };
+        let enc = EncodeCfg { max_side: self.cfg.video.max_side, quality: self.cfg.video.jpeg_quality, token_budget: self.cfg.video.token_budget, fps: self.cfg.video.fps, gpu: self.cfg.video.gpu };
         // one saved answer of the sharing dialog for each monitor (the dialog is about one screen)
         let safe: String = self.mon.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
         let token = self.paths.state().join(format!("screencast_token_{safe}"));
@@ -388,6 +389,7 @@ impl App {
                 }
                 self.ui.set_companion(&self.cfg.companion);
                 self.stage.cursor_id = self.cfg.cursor.clone();
+                self.stage.text_frame = self.cfg.agent.text_frame;
                 self.stage.invalidate();
                 self.director.text_cps = self.cfg.agent.text_cps;
                 self.director.type_cps = self.cfg.agent.type_cps;

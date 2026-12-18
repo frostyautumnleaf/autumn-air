@@ -39,6 +39,8 @@ pub struct VideoCfg {
     /// groups of the current size (at least 3200 tokens)
     pub token_budget: u32,
     pub jpeg_quality: u8,
+    /// make the frames on the graphics card (resize, colour conversion and JPEG compression as compute shaders); off, or with no usable card, the CPU makes them
+    pub gpu: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -85,6 +87,8 @@ pub struct AgentCfg {
     /// characters a second when it types into an app
     pub type_cps: f32,
     pub thinking: bool,
+    /// a dark background and an amber outline behind the text the agent writes on the screen (off: only the letters, with a soft shadow)
+    pub text_frame: bool,
 }
 
 impl Default for Config {
@@ -108,7 +112,7 @@ impl Default for ModelCfg {
 }
 impl Default for VideoCfg {
     fn default() -> Self {
-        VideoCfg { fps: 24, max_side: 0, token_budget: 0, jpeg_quality: 70 }
+        VideoCfg { fps: 24, max_side: 0, token_budget: 0, jpeg_quality: 70, gpu: true }
     }
 }
 impl Default for StrataCfg {
@@ -123,7 +127,7 @@ impl Default for SpeechCfg {
 }
 impl Default for AgentCfg {
     fn default() -> Self {
-        AgentCfg { history_requests: 100, max_tokens: 640, temperature: 0.3, allow_input: true, text_cps: 38.0, type_cps: 28.0, thinking: false }
+        AgentCfg { history_requests: 100, max_tokens: 640, temperature: 0.3, allow_input: true, text_cps: 38.0, type_cps: 28.0, thinking: false, text_frame: false }
     }
 }
 

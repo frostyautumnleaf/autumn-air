@@ -252,7 +252,7 @@ impl Ui {
     fn natural(&self) -> (u32, u32) {
         match self.screen {
             Screen::Menu => (460, 560),
-            Screen::Settings => (800, 790),
+            Screen::Settings => (800, 870),
             Screen::Loading => (420, 340),
             Screen::Running => (176, 176),
             Screen::Panel => (420, 366),
@@ -541,6 +541,10 @@ impl Ui {
                 if k != 0 {
                     d.video.max_side = cycle(&[0u32, 1280, 960, 768, 640, 512, 384], &d.video.max_side, k);
                 }
+                let r = row(&mut p, &mut y, "Make the video on the GPU");
+                if toggle(&mut p, r, d.video.gpu) {
+                    d.video.gpu = !d.video.gpu;
+                }
                 let r = row(&mut p, &mut y, "Context size");
                 let k = stepper(&mut p, r, &format!("{} tokens", d.strata.context));
                 if k != 0 {
@@ -579,6 +583,10 @@ impl Ui {
                 let r = row(&mut p, &mut y, "Let Autumn click and type");
                 if toggle(&mut p, r, d.agent.allow_input) {
                     d.agent.allow_input = !d.agent.allow_input;
+                }
+                let r = row(&mut p, &mut y, "Box behind the agent's text");
+                if toggle(&mut p, r, d.agent.text_frame) {
+                    d.agent.text_frame = !d.agent.text_frame;
                 }
                 // text fields
                 let field = |p: &mut P, y: &mut f32, label: &str, f: Field, value: String, edit: &mut Option<Edit>, tint: [u8; 4]| -> Option<String> {

@@ -61,6 +61,8 @@ pub struct EncodeCfg {
     /// the settings' video token budget (0 = automatic) and frame rate: they say how many frames can be used
     pub token_budget: u32,
     pub fps: u32,
+    /// make the frames on the graphics card (the CPU does it when there is none)
+    pub gpu: bool,
 }
 
 /// The size the model sees for a screen. `max_side` 0 (or more than the screen has) is the screen's own size;
@@ -74,7 +76,8 @@ pub fn target_size(w: u32, h: u32, max_side: u32) -> (u32, u32) {
     (r(w as f32), r(h as f32))
 }
 
-pub fn encode(src: &[u8], w: u32, h: u32, stride: u32, rgb_order: bool, cfg: EncodeCfg) -> Option<(Vec<u8>, u32, u32)> {
+/// The same frame made on the CPU (the fallback of the GPU path).
+pub fn encode_cpu(src: &[u8], w: u32, h: u32, stride: u32, rgb_order: bool, cfg: EncodeCfg) -> Option<(Vec<u8>, u32, u32)> {
     let (tw, th) = target_size(w, h, cfg.max_side);
     let mut rgb = vec![0u8; (tw * th * 3) as usize];
     let (sx, sy) = (w as f32 / tw as f32, h as f32 / th as f32);
@@ -106,6 +109,63 @@ pub fn encode(src: &[u8], w: u32, h: u32, stride: u32, rgb_order: bool, cfg: Enc
     let enc = jpeg_encoder::Encoder::new(&mut out, cfg.quality);
     enc.encode(&rgb, tw as u16, th as u16, jpeg_encoder::ColorType::Rgb).ok()?;
     Some((out, tw, th))
+}
+
+/// Where the frames are made: the graphics card, once it has been found and works, else the CPU.
+enum Slot {
+    Untried,
+    #[cfg(feature = "gpu")]
+    Ready(Box<crate::gpujpeg::GpuJpeg>, u32),
+    Off(String),
+}
+static GPU: Mutex<Slot> = Mutex::new(Slot::Untried);
+
+/// "GPU: <card>" or "CPU: <why>" once a frame has been made (what the status line and the log say); empty before that.
+pub fn video_path() -> String {
+    match &*GPU.lock().unwrap() {
+        Slot::Untried => String::new(),
+        #[cfg(feature = "gpu")]
+        Slot::Ready(g, _) => format!("GPU: {}", g.name),
+        Slot::Off(why) => format!("CPU: {why}"),
+    }
+}
+
+/// One frame for the model: made on the GPU when that is on and works (the first frame finds the card), else on the CPU.
+pub fn encode(src: &[u8], w: u32, h: u32, stride: u32, rgb_order: bool, cfg: EncodeCfg) -> Option<(Vec<u8>, u32, u32)> {
+    #[cfg(feature = "gpu")]
+    if cfg.gpu {
+        let mut slot = GPU.lock().unwrap();
+        if let Slot::Untried = &*slot {
+            *slot = match crate::gpujpeg::GpuJpeg::new() {
+                Ok(g) => {
+                    log::info!("video frames are made on the GPU: {}", g.name);
+                    Slot::Ready(Box::new(g), 0)
+                }
+                Err(e) => {
+                    log::warn!("video frames are made on the CPU: {e}");
+                    Slot::Off(e)
+                }
+            };
+        }
+        if let Slot::Ready(g, fails) = &mut *slot {
+            let (tw, th) = target_size(w, h, cfg.max_side);
+            match g.encode(src, w, h, stride, rgb_order, tw, th, cfg.quality) {
+                Ok(jpeg) => {
+                    *fails = 0;
+                    return Some((jpeg, tw, th));
+                }
+                Err(e) => {
+                    // this frame goes the CPU way; a card that keeps failing is given up
+                    *fails += 1;
+                    log::warn!("a video frame could not be made on the GPU ({e})");
+                    if *fails >= 5 {
+                        *slot = Slot::Off(e);
+                    }
+                }
+            }
+        }
+    }
+    encode_cpu(src, w, h, stride, rgb_order, cfg)
 }
 
 /// Store one captured frame: the full-size copy for screenshots and the model's JPEG in the feed.
