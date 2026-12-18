@@ -76,6 +76,8 @@ pub struct RunInfo {
 pub struct Choices {
     pub models: Vec<ModelInfo>,
     pub outputs: Vec<String>,
+    /// the monitor the companion is on now
+    pub current_output: String,
     pub mics: Vec<String>,
 }
 
@@ -524,7 +526,7 @@ impl Ui {
                     d.model.path = Some(ch.models[i].path.clone());
                 }
                 let r = row(&mut p, &mut y, "Screen");
-                let cur = if d.monitor.is_empty() { ch.outputs.first().cloned().unwrap_or_else(|| "first".into()) } else { d.monitor.clone() };
+                let cur = if !d.monitor.is_empty() { d.monitor.clone() } else if !ch.current_output.is_empty() { ch.current_output.clone() } else { ch.outputs.first().cloned().unwrap_or_else(|| "first".into()) };
                 let k = stepper(&mut p, r, &cur);
                 if k != 0 && !ch.outputs.is_empty() {
                     d.monitor = cycle(&ch.outputs, &cur, k);

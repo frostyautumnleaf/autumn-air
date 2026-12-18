@@ -29,7 +29,7 @@ autumn_air/
   screenshots/       what the agent's screenshot tool saved
   strata/            tokenizer packs and run configs Autumn Air makes for Strata
   state/history.json the latest 100 requests with the agent's answers (no video)
-  state/screencast_token   the remembered answer of the screen sharing dialog (KDE, GNOME)
+  state/screencast_token_<monitor>   the remembered answer of the screen sharing dialog, one for each monitor (KDE, GNOME)
   logs/              autumn-air.log, strata.log
 ```
 
@@ -91,10 +91,30 @@ The agent acts with these tools (coordinates 0 to 1000 across and down the scree
 | `screenshot` | the cursor goes to the first corner, then the second, a translucent rectangle is drawn, and the picture is saved in `screenshots/` (the overlay hides for a moment so the picture is of your desktop only) |
 | `text_write`, `text_move`, `text_clear` | named text boxes written letter by letter, with a quill; the way the agent talks to you |
 | `type_text` | types into whatever has the keyboard focus (optionally presses Enter) |
+| `switch_monitor` | only with two or more monitors: go and work on another one, by name, number or "next" (see below) |
 
 What the agent has drawn and written stays in its context (a list of drawings and text boxes is part of
 every step). Without a request from you in the last ten minutes the agent may not click, drag or type; it can
 only wait, write, draw and take screenshots.
+
+## Several monitors
+
+With two or more monitors the agent gets `switch_monitor`. Monitors are numbered from the left (1, 2, ...) and the
+agent is told the list and which one it is on in every step. When it switches:
+
+- the companion, the agent's cursor and everything it draws and writes move to the new monitor, and the
+  companion floats to the top middle of it;
+- the video feed is that monitor's, at that monitor's own size (the old feed is dropped, so one video never mixes
+  two screens), and screenshots are taken from it;
+- clicks and typing go to that monitor (coordinates 0 to 1000 mean the monitor it is on);
+- drawings and text boxes belong to the monitor they were made on: they are not shown elsewhere, the agent is
+  told what it keeps on the other monitors, and they are there again when it comes back.
+
+The result of the call says when the overlay is on the new monitor and whether the first picture of it arrived.
+On KDE and GNOME the screen sharing dialog is about one monitor, so the first switch to a monitor asks you to
+share that one (the answer is remembered per monitor); until you do, the agent is told that no picture has arrived.
+**Settings > Screen** moves the companion to another monitor right away while it is idle in the menu, and it
+starts there (`--monitor NAME` does the same from the command line).
 
 ## Support
 

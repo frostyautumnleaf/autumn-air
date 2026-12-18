@@ -26,6 +26,8 @@ pub enum Op {
     TextMove { name: String, p: P },
     TextClear { name: Option<String> },
     TypeText { text: String, submit: bool },
+    /// go and work on another screen: a name ("DP-1"), a number ("2", counted from 1) or "next"
+    SwitchMonitor { target: String },
 }
 
 #[derive(Clone, Debug)]
@@ -174,6 +176,13 @@ pub fn parse_call(name: &str, args: &Value) -> Result<Step, String> {
             }
             Op::TypeText { text, submit: a.get("submit").and_then(Value::as_bool).unwrap_or(false) }
         }
+        "switch_monitor" => {
+            // a small model may call the argument anything and write the number as a number
+            let target = ["monitor", "screen", "display", "name", "target", "to"].iter().find_map(|k| {
+                a.get(*k).and_then(|v| v.as_str().map(|s| s.trim().to_string()).or_else(|| v.as_u64().map(|n| n.to_string()))).filter(|t| !t.is_empty())
+            });
+            Op::SwitchMonitor { target: target.ok_or("\"monitor\" is required: the name or the number of the screen")? }
+        }
         other => return Err(format!("there is no tool called \"{other}\"")),
     };
     Ok(Step { delay_ms, op, name: name.to_string() })
@@ -190,7 +199,8 @@ fn pt_list(what: &str) -> Value {
     json!({"type": "array", "description": what, "items": {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}}, "required": ["x", "y"]}})
 }
 
-pub fn schemas() -> Vec<Value> {
+/// `screens`: the names of the monitors; with two or more the agent also gets `switch_monitor`
+pub fn schemas(screens: &[String]) -> Vec<Value> {
     let xy = || json!({"x": {"type": "integer", "description": "0 (left edge) to 1000 (right edge)"}, "y": {"type": "integer", "description": "0 (top edge) to 1000 (bottom edge)"}});
     let btn = json!({"type": "string", "enum": ["left", "right"], "description": "mouse button, default left"});
     let mut click_p = xy();
@@ -198,7 +208,7 @@ pub fn schemas() -> Vec<Value> {
     let mut hold_p = xy();
     hold_p["button"] = btn.clone();
     hold_p["hold_ms"] = json!({"type": "integer", "description": "how long to hold the button down, in milliseconds"});
-    vec![
+    let mut tools = vec![
         tool("wait", "Do nothing for a while. Call this whenever there is nothing to do or you are waiting for something (the user to finish talking, a page to load). The next step starts after the pause, or earlier when the user speaks or types.",
             json!({"ms": {"type": "integer", "description": "how long to wait in milliseconds, 200 to 60000"}}), &["ms"]),
         tool("click", "Click once at a place on the screen with your own cursor.", click_p, &["x", "y"]),
@@ -233,7 +243,13 @@ pub fn schemas() -> Vec<Value> {
             json!({"name": {"type": "string", "description": "name of the text box, or \"all\""}}), &["name"]),
         tool("type_text", "Type text with the keyboard into whatever has the keyboard focus right now (a text field, a document, a URL bar). Click the field first so it is active. With submit the Enter key is pressed after the text.",
             json!({"text": {"type": "string"}, "submit": {"type": "boolean", "description": "press Enter afterwards"}}), &["text"]),
-    ]
+    ];
+    if screens.len() >= 2 {
+        let list: Vec<String> = screens.iter().enumerate().map(|(i, n)| format!("{} = {}", i + 1, n)).collect();
+        tools.push(tool("switch_monitor", &format!("Go and work on another screen (monitor). Your companion, your cursor and everything you write and draw move to that screen, and from your next step the video you receive is that screen's. Your drawings and text boxes stay on the screen where you made them. The screens: {}. Use it when the user asks you to look at or work on another screen, or when what you need is on another one.", list.join(", ")),
+            json!({"monitor": {"type": "string", "description": "the name of the screen as in the list, or its number; \"next\" goes to the following screen"}}), &["monitor"]));
+    }
+    tools
 }
 
 #[cfg(test)]

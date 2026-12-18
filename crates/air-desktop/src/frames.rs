@@ -37,6 +37,10 @@ impl CaptureHandle {
     pub fn new(shared: Arc<CaptureShared>, thread: std::thread::JoinHandle<()>) -> CaptureHandle {
         CaptureHandle { shared, thread: Some(thread) }
     }
+    /// From now on this capture publishes nothing more (it ends on its own a moment later; `stop` waits for that).
+    pub fn signal_stop(&self) {
+        self.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     pub fn stop(&mut self) {
         self.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
@@ -107,6 +111,10 @@ pub fn encode(src: &[u8], w: u32, h: u32, stride: u32, rgb_order: bool, cfg: Enc
 /// Store one captured frame: the full-size copy for screenshots and the model's JPEG in the feed.
 pub fn publish(shared: &CaptureShared, feed: &Feed, clock: &Clock, src: &[u8], w: u32, h: u32, stride: u32, rgb_order: bool, cfg: EncodeCfg) {
     let t = clock.now();
+    // a capture that was told to stop (another screen is watched now) must not add to the video
+    if shared.stop.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     // the full-size copy is only for screenshots: a few a second are plenty
     let keep = {
         let l = shared.latest.lock().unwrap();

@@ -88,7 +88,7 @@ fn main() {
     cfg.model.path = Some("/models/Qwen3.5-4B/Qwen3.5-4B-UD-Q8_K_XL.gguf".into());
     cfg.model.dirs = vec!["/mnt/terrabyte/ai/models".into()];
     let mut ui = Ui::new(fonts.clone(), &cfg);
-    ui.choices = Choices { models: air_core::gguf::scan(&["/mnt/terrabyte/ai/models/Qwen3.5-4B".into()]), outputs: vec!["DP-1".into(), "HDMI-A-1".into()], mics: vec!["Built-in".into()] };
+    ui.choices = Choices { models: air_core::gguf::scan(&["/mnt/terrabyte/ai/models/Qwen3.5-4B".into()]), current_output: "DP-1".into(), outputs: vec!["DP-1".into(), "HDMI-A-1".into()], mics: vec!["Built-in".into()] };
     let info = RunInfo { loading_text: "Loading the model into the GPU".into(), loading_secs: 14.0, state: Some(air_core::agent::AgentState::Thinking), step_ms: 410, prompt_tokens: 1650, reused_tokens: 1230, requests: 12, ..Default::default() };
     for (name, scr) in [("menu", Screen::Menu), ("loading", Screen::Loading), ("running", Screen::Running), ("panel", Screen::Panel), ("settings", Screen::Settings), ("error", Screen::Error("The Strata engine is not built: build it in the strata-autumn-edition folder.".into()))] {
         ui.screen = scr;

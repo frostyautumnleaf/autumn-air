@@ -32,6 +32,16 @@ impl Geometry {
     }
 }
 
+/// How far a change of the working screen has come
+#[derive(Clone, Debug, PartialEq)]
+pub enum Switch {
+    /// the overlay is still being moved
+    Busy,
+    /// the overlay is on the new screen; `message` says so for the agent, `picture`: the first frame of that screen arrived
+    Done { message: String, picture: bool },
+    Failed(String),
+}
+
 /// How the platform acts on the desktop. Positions are desktop pixels.
 pub trait Host {
     fn input_allowed(&self) -> bool {
@@ -50,6 +60,14 @@ pub trait Host {
     fn screenshot(&mut self, rect: (f32, f32, f32, f32), stem: &str) -> Result<String, String>;
     /// hide (true) or show (false) everything Autumn Air draws on the desktop; used around a screenshot
     fn clean_view(&mut self, _hidden: bool) {}
+    /// Start moving the agent (the overlay, the companion, the video) to another screen. `target` is a name, a number
+    /// counted from 1 or "next". Ok(None): already there; Ok(Some(name)): on its way, see `switch_status`.
+    fn switch_monitor(&mut self, _target: &str) -> Result<Option<String>, String> {
+        Err("there is only one screen".into())
+    }
+    fn switch_status(&mut self) -> Switch {
+        Switch::Failed("there is only one screen".into())
+    }
 }
 
 /// Where the next character of a text box goes, in pixels from the box's top-left corner.
@@ -146,6 +164,8 @@ enum Act {
     Clean(bool),
     /// an input action the user switched off in the settings was skipped
     Blocked,
+    /// move to another screen and wait until it is done (and its first picture is there, for a while)
+    Switch { target: String },
 }
 
 #[derive(Default)]
@@ -481,6 +501,7 @@ impl Director {
                     acts.push_back(Act::Fx(Fx::TextClear(name.clone())));
                 }
             }
+            Op::SwitchMonitor { target } => acts.push_back(Act::Switch { target: target.clone() }),
             Op::TypeText { text, submit } => {
                 if !host.input_allowed() {
                     acts.push_back(Act::Blocked);
@@ -767,6 +788,40 @@ impl Director {
                 *blocked = true;
                 Some(dt)
             }
+            Act::Switch { target } => {
+                if !st.started {
+                    st.started = true;
+                    match host.switch_monitor(target) {
+                        Err(e) => {
+                            *result = Some(format!("error: {e}"));
+                            return Some(dt);
+                        }
+                        Ok(None) => {
+                            *result = Some("you are already on that screen".into());
+                            return Some(dt);
+                        }
+                        Ok(Some(_)) => {}
+                    }
+                }
+                st.t += dt;
+                match host.switch_status() {
+                    Switch::Busy if st.t < 8.0 => None,
+                    Switch::Busy => {
+                        *result = Some("error: the desktop did not move Autumn Air to the other screen in time".into());
+                        Some(0.0)
+                    }
+                    Switch::Failed(e) => {
+                        *result = Some(format!("error: {e}"));
+                        Some(dt)
+                    }
+                    // the video of the new screen should have started: give a picture a few seconds
+                    Switch::Done { message, picture } if picture || st.t >= 8.0 => {
+                        *result = Some(if picture { message } else { format!("{message} Its picture has not arrived yet: the desktop may be asking the user to allow screen sharing for this screen.") });
+                        Some(0.0)
+                    }
+                    Switch::Done { .. } => None,
+                }
+            }
         }
     }
 }
@@ -847,6 +902,72 @@ mod tests {
         assert!(res[6].starts_with("error:"));
         assert!(w.texts["main"].shown == 11);
         assert_eq!(log, vec!["down 110,55 Left", "up 110,55 Left", "type h", "type i", "enter", "shot screenshot 300x100"]);
+    }
+
+    /// two screens, the second takes a moment to arrive
+    struct Two {
+        on: usize,
+        polls: u32,
+        asked: Option<String>,
+    }
+    impl Host for Two {
+        fn pointer_down(&mut self, _: P, _: Button) {}
+        fn pointer_move(&mut self, _: P) {}
+        fn pointer_up(&mut self, _: P, _: Button) {}
+        fn type_text(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn press_enter(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn screenshot(&mut self, _: (f32, f32, f32, f32), _: &str) -> Result<String, String> {
+            Err("no".into())
+        }
+        fn switch_monitor(&mut self, t: &str) -> Result<Option<String>, String> {
+            let names = ["DP-1", "HDMI-A-1"];
+            let to = match t {
+                "next" => (self.on + 1) % 2,
+                "1" | "DP-1" => 0,
+                "2" | "HDMI-A-1" => 1,
+                _ => return Err(format!("there is no screen \"{t}\"")),
+            };
+            if to == self.on {
+                return Ok(None);
+            }
+            self.on = to;
+            self.polls = 0;
+            self.asked = Some(names[to].into());
+            Ok(Some(names[to].into()))
+        }
+        fn switch_status(&mut self) -> Switch {
+            self.polls += 1;
+            if self.polls < 5 {
+                Switch::Busy
+            } else {
+                Switch::Done { message: format!("now on {}", self.asked.clone().unwrap()), picture: self.polls > 30 }
+            }
+        }
+    }
+
+    #[test]
+    fn switching_screens_waits_for_the_move_and_the_picture() {
+        let geo = Geometry { origin: (0.0, 0.0), size: (1000.0, 500.0) };
+        let mut d = Director::new(geo, Box::new(EstimatedMetrics));
+        let mut w = World::default();
+        let mut h = Two { on: 0, polls: 0, asked: None };
+        let calls = [("switch_monitor", json!({"monitor": "2"})), ("switch_monitor", json!({"screen": "HDMI-A-1"})), ("switch_monitor", json!({"monitor": 7})), ("switch_monitor", json!({"monitor": "next"}))];
+        d.submit(1, calls.iter().map(|(n, a)| parse_call(n, a).unwrap()).collect());
+        let mut guard = 0;
+        while d.busy() && guard < 20000 {
+            d.tick(0.016, &mut w, &mut h);
+            guard += 1;
+        }
+        let res = d.take_done().remove(0).1;
+        assert_eq!(res[0], "now on HDMI-A-1", "{res:?}");
+        assert_eq!(res[1], "you are already on that screen");
+        assert!(res[2].starts_with("error: there is no screen \"7\""), "{res:?}");
+        assert_eq!(res[3], "now on DP-1");
+        assert!(parse_call("switch_monitor", &json!({})).is_err());
     }
 
     #[test]

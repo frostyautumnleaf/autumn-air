@@ -10,7 +10,8 @@ acts with a cursor of its own, so your mouse stays yours.
   turned into text by Whisper on the CPU and arrives together with the video, stamped with when you spoke.
 - **It can act**: wait, click, hold, drag, draw (with named drawings it can edit), take screenshots, write
   on the screen (streamed letter by letter with a quill), and type into the app you are using. Any
-  number of these can be chained in one answer, with a delay between them.
+  number of these can be chained in one answer, with a delay between them. With several monitors it can
+  also swap between them: the companion, its cursor and the video feed move to the other monitor.
 - **It runs forever on a small context.** Strata keeps a snapshot of the prompt at named points
   ([docs/AGENT_ANCHORS.md](https://github.com/frostyautumnleaf/strata-autumn-edition/blob/main/docs/AGENT_ANCHORS.md)
   in strata-autumn-edition), so each step only reads the new video and text; the latest 100 requests (what

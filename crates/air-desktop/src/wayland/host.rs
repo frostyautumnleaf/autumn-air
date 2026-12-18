@@ -45,12 +45,17 @@ pub struct Tick {
     pub stage_damage: Vec<IRect>,
     pub ui: UiLayout,
     pub quit: bool,
+    /// Move the overlay and the companion to this monitor (by name). The host answers with `output` for the new one
+    /// (or `switch_failed`); the rest of this tick is ignored.
+    pub switch: Option<String>,
 }
 
 pub trait Frontend {
     /// the monitor the agent works on (once, before the first tick)
     /// `layout`: (x, y, w, h) of all monitors together, the coordinate space of input injection
     fn output(&mut self, name: &str, origin: (f32, f32), size: (f32, f32), scale: i32, all: &[String], layout: (f32, f32, f32, f32));
+    /// the monitor named in `Tick::switch` cannot be used
+    fn switch_failed(&mut self, _why: &str) {}
     fn tick(&mut self, dt: f32) -> Tick;
     /// draw `rect` (logical pixels) of the stage at `scale` into `out`
     fn stage_render(&mut self, rect: IRect, scale: f32, out: &mut Pixmap);
@@ -146,6 +151,13 @@ struct App {
     output_state: OutputState,
     seat_state: SeatState,
     shm: Shm,
+    compositor: CompositorState,
+    layer_shell: LayerShell,
+    qh: QueueHandle<App>,
+    /// the monitor the surfaces are on
+    output: Option<wl_output::WlOutput>,
+    /// the stage was drawn on while it had no size yet: paint all of it as soon as it has
+    stage_lost: bool,
     front: Box<dyn Frontend>,
     stage: Option<Surf>,
     ui: Option<Surf>,
@@ -175,6 +187,11 @@ pub fn run(front: Box<dyn Frontend>, monitor: &str) -> Result<(), String> {
         output_state: OutputState::new(&globals, &qh),
         seat_state: SeatState::new(&globals, &qh),
         shm,
+        compositor,
+        layer_shell,
+        qh: qh.clone(),
+        output: None,
+        stage_lost: false,
         front,
         stage: None,
         ui: None,
@@ -193,63 +210,7 @@ pub fn run(front: Box<dyn Frontend>, monitor: &str) -> Result<(), String> {
     queue.roundtrip(&mut app).map_err(|e| e.to_string())?;
     queue.roundtrip(&mut app).map_err(|e| e.to_string())?;
 
-    // the monitor
-    let mut names = vec![];
-    let mut chosen = None;
-    for o in app.output_state.outputs() {
-        if let Some(info) = app.output_state.info(&o) {
-            let name = info.name.clone().unwrap_or_else(|| format!("output-{}", info.id));
-            if chosen.is_none() && (monitor.is_empty() || name == monitor) {
-                chosen = Some((o.clone(), name.clone(), info.clone()));
-            }
-            names.push(name);
-        }
-    }
-    let (output, name, info) = chosen.or_else(|| {
-        let o = app.output_state.outputs().next()?;
-        let info = app.output_state.info(&o)?;
-        Some((o, info.name.clone().unwrap_or_default(), info))
-    }).ok_or("no monitor found")?;
-    let origin = info.logical_position.unwrap_or(info.location);
-    let size = info.logical_size.or_else(|| info.modes.iter().find(|m| m.current).map(|m| m.dimensions)).unwrap_or((1920, 1080));
-    app.scale = info.scale_factor.max(1);
-    app.out_size = (size.0 as f32, size.1 as f32);
-    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-    for o in app.output_state.outputs() {
-        if let Some(i) = app.output_state.info(&o) {
-            if let (Some(p), Some(s)) = (i.logical_position, i.logical_size) {
-                x0 = x0.min(p.0);
-                y0 = y0.min(p.1);
-                x1 = x1.max(p.0 + s.0);
-                y1 = y1.max(p.1 + s.1);
-            }
-        }
-    }
-    if x0 > x1 {
-        (x0, y0, x1, y1) = (origin.0, origin.1, origin.0 + size.0, origin.1 + size.1);
-    }
-    app.front.output(&name, (origin.0 as f32, origin.1 as f32), (size.0 as f32, size.1 as f32), app.scale, &names, (x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32));
-    log::info!("overlay on {name}: {}x{} at {},{} scale {}", size.0, size.1, origin.0, origin.1, app.scale);
-
-    // the stage surface: full screen, click-through
-    let make = |ns: &str, anchor: Anchor, sz: (u32, u32), kb: KeyboardInteractivity, empty: bool| -> Result<Surf, String> {
-        let surface = compositor.create_surface(&qh);
-        if empty {
-            let r = Region::new(&compositor).map_err(|e| e.to_string())?;
-            surface.set_input_region(Some(r.wl_region()));
-        }
-        surface.set_buffer_scale(info.scale_factor.max(1));
-        let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some(ns), Some(&output));
-        layer.set_anchor(anchor);
-        layer.set_size(sz.0, sz.1);
-        layer.set_exclusive_zone(-1);
-        layer.set_keyboard_interactivity(kb);
-        layer.commit();
-        let pool = SlotPool::new(4096, &app.shm).map_err(|e| e.to_string())?;
-        Ok(Surf { layer, pool, bufs: vec![], dims: (0, 0), size: (0, 0), configured: false })
-    };
-    app.stage = Some(make("autumn-air-stage", Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT, (0, 0), KeyboardInteractivity::None, true)?);
-    app.ui = Some(make("autumn-air-companion", Anchor::TOP | Anchor::LEFT, (64, 64), KeyboardInteractivity::None, false)?);
+    app.bind_output(monitor, false)?;
 
     WaylandSource::new(conn.clone(), queue).insert(event_loop.handle()).map_err(|e| e.to_string())?;
     while !app.quit {
@@ -260,6 +221,77 @@ pub fn run(front: Box<dyn Frontend>, monitor: &str) -> Result<(), String> {
 }
 
 impl App {
+    /// Put the overlay on the monitor called `want` ("" = the leftmost; when it is not found: the leftmost, unless
+    /// `strict`). The old surfaces are destroyed, new ones made, and the frontend is told about the monitor.
+    fn bind_output(&mut self, want: &str, strict: bool) -> Result<(), String> {
+        let mut list: Vec<(wl_output::WlOutput, String, smithay_client_toolkit::output::OutputInfo)> = vec![];
+        for o in self.output_state.outputs() {
+            if let Some(info) = self.output_state.info(&o) {
+                let name = info.name.clone().unwrap_or_else(|| format!("output-{}", info.id));
+                list.push((o, name, info));
+            }
+        }
+        // left to right, so "the second monitor" is the one on the right of the first
+        list.sort_by_key(|(_, n, i)| {
+            let p = i.logical_position.unwrap_or(i.location);
+            (p.0, p.1, n.clone())
+        });
+        let names: Vec<String> = list.iter().map(|x| x.1.clone()).collect();
+        let found = if want.is_empty() { None } else { list.iter().position(|(_, n, _)| n == want) };
+        let idx = match found {
+            Some(i) => i,
+            None if strict => return Err(format!("there is no monitor called {want} now (the monitors are {})", names.join(", "))),
+            None => 0,
+        };
+        let (output, name, info) = list.get(idx).cloned().ok_or("no monitor found")?;
+        let origin = info.logical_position.unwrap_or(info.location);
+        let size = info.logical_size.or_else(|| info.modes.iter().find(|m| m.current).map(|m| m.dimensions)).unwrap_or((1920, 1080));
+        self.scale = info.scale_factor.max(1);
+        self.out_size = (size.0 as f32, size.1 as f32);
+        let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for (_, _, i) in &list {
+            if let (Some(p), Some(s)) = (i.logical_position, i.logical_size) {
+                x0 = x0.min(p.0);
+                y0 = y0.min(p.1);
+                x1 = x1.max(p.0 + s.0);
+                y1 = y1.max(p.1 + s.1);
+            }
+        }
+        if x0 > x1 {
+            (x0, y0, x1, y1) = (origin.0, origin.1, origin.0 + size.0, origin.1 + size.1);
+        }
+        // the old surfaces go first: they are on the monitor that is left
+        self.stage = None;
+        self.ui = None;
+        self.output = Some(output);
+        self.input = UiInput::default();
+        self.layout_applied = None;
+        self.stage_lost = false;
+        self.front.output(&name, (origin.0 as f32, origin.1 as f32), (size.0 as f32, size.1 as f32), self.scale, &names, (x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32));
+        log::info!("overlay on {name}: {}x{} at {},{} scale {}", size.0, size.1, origin.0, origin.1, self.scale);
+        // the stage: full screen, click-through; the companion: a small window the user can click
+        self.stage = Some(self.make_surface("autumn-air-stage", Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT, (0, 0), KeyboardInteractivity::None, true)?);
+        self.ui = Some(self.make_surface("autumn-air-companion", Anchor::TOP | Anchor::LEFT, (64, 64), KeyboardInteractivity::None, false)?);
+        Ok(())
+    }
+
+    fn make_surface(&self, ns: &str, anchor: Anchor, sz: (u32, u32), kb: KeyboardInteractivity, empty: bool) -> Result<Surf, String> {
+        let surface = self.compositor.create_surface(&self.qh);
+        if empty {
+            let r = Region::new(&self.compositor).map_err(|e| e.to_string())?;
+            surface.set_input_region(Some(r.wl_region()));
+        }
+        surface.set_buffer_scale(self.scale);
+        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some(ns), self.output.as_ref());
+        layer.set_anchor(anchor);
+        layer.set_size(sz.0, sz.1);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(kb);
+        layer.commit();
+        let pool = SlotPool::new(4096, &self.shm).map_err(|e| e.to_string())?;
+        Ok(Surf { layer, pool, bufs: vec![], dims: (0, 0), size: (0, 0), configured: false })
+    }
+
     fn frame(&mut self, _qh: &QueueHandle<App>) {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32();
@@ -270,6 +302,13 @@ impl App {
         let tick = self.front.tick(dt);
         if tick.quit {
             self.quit = true;
+            return;
+        }
+        if let Some(name) = tick.switch {
+            if let Err(e) = self.bind_output(&name, true) {
+                log::warn!("cannot move to {name}: {e}");
+                self.front.switch_failed(&e);
+            }
             return;
         }
         let scale = self.scale;
@@ -306,8 +345,17 @@ impl App {
         }
         let _ = presented_ui;
         if let Some(st) = self.stage.as_mut() {
-            if st.configured && !tick.stage_damage.is_empty() {
-                let phys: Vec<IRect> = tick.stage_damage.iter().map(|r| IRect::new(r.x * scale, r.y * scale, r.w * scale, r.h * scale)).collect();
+            // what was damaged before the compositor gave the stage its size is painted with everything else once it has
+            let mut damage = tick.stage_damage;
+            if !st.configured && !damage.is_empty() {
+                self.stage_lost = true;
+            }
+            if st.configured && self.stage_lost {
+                self.stage_lost = false;
+                damage = vec![IRect::new(0, 0, st.size.0 as i32, st.size.1 as i32)];
+            }
+            if st.configured && !damage.is_empty() {
+                let phys: Vec<IRect> = damage.iter().map(|r| IRect::new(r.x * scale, r.y * scale, r.w * scale, r.h * scale)).collect();
                 let front = &mut self.front;
                 let mut paint = |r: IRect, out: &mut Pixmap| {
                     // a physical rectangle is a whole logical one when the scale is an integer

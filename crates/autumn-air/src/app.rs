@@ -1,8 +1,8 @@
 //! The Autumn Air program: the menu, the backend, the agent and what is on the screen.
 use crate::Opts;
-use crate::desk::Desk;
+use crate::desk::{Desk, Move};
 use crate::launch::{self, Launch};
-use air_core::agent::{self, AgentState, Cmd, Env, Link, Status};
+use air_core::agent::{self, AgentState, Cmd, Env, Link, Screens, Status};
 use air_core::config::Config;
 use air_core::director::{Director, Geometry};
 use air_core::feed::{Clock, Feed, Inbox, Source, UserEvent};
@@ -19,6 +19,7 @@ use air_stage::font::{FontMetrics, Fonts};
 use air_stage::render::{IRect, Stage};
 use air_stage::tiny_skia::Pixmap;
 use air_stage::ui::{Choices, RunInfo, Screen, Ui, UiEvent, UiInput};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -45,6 +46,7 @@ struct Run {
     paused: Arc<AtomicBool>,
     status: Arc<Status>,
     cursor: Arc<Mutex<P>>,
+    screens: Arc<Screens>,
     cmd_rx: Receiver<Cmd>,
     done_tx: Sender<(u64, Vec<String>)>,
     /// things that do not work on this desktop, shown in the panel
@@ -83,6 +85,8 @@ pub struct App {
     director: Director,
     desk: Desk,
     world: Arc<Mutex<World>>,
+    /// what the agent drew and wrote on the monitors it is not on (they come back when it does)
+    worlds: HashMap<String, World>,
     clock: Clock,
     feed: Arc<Feed>,
     inbox: Arc<Inbox>,
@@ -138,6 +142,7 @@ impl App {
             director,
             desk,
             world: Arc::new(Mutex::new(World::default())),
+            worlds: HashMap::new(),
             clock: Clock::start(),
             feed: Arc::new(Feed::default()),
             inbox: Arc::new(Inbox::default()),
@@ -200,6 +205,8 @@ impl App {
         self.director.cancel(host);
         self.director.cursor.visible = false;
         self.world.lock().unwrap().clear();
+        self.worlds.clear();
+        self.desk.moving = Move::Idle;
         self.desk.inj = None;
         self.desk.shared = None;
         self.stage.invalidate();
@@ -218,16 +225,7 @@ impl App {
         let mut notes: Vec<String> = vec![];
 
         // the screen
-        let enc = EncodeCfg { max_side: self.cfg.video.max_side, quality: self.cfg.video.jpeg_quality, token_budget: self.cfg.video.token_budget, fps: self.cfg.video.fps };
-        let token = self.paths.state().join("screencast_token");
-        let capture = match air_desktop::wayland::start_capture(&self.mon.name, self.cfg.video.fps, enc, clock, self.feed.clone(), token) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                notes.push(format!("The agent cannot see the screen: {e}"));
-                None
-            }
-        };
-        self.desk.shared = capture.as_ref().map(|c| c.shared.clone());
+        let capture = self.open_capture(&mut notes);
 
         // the hands
         self.desk.allow = self.cfg.agent.allow_input && !self.opts.no_input;
@@ -257,6 +255,7 @@ impl App {
         };
 
         // the mind
+        let screens = Arc::new(Screens::new(self.ui.choices.outputs.clone(), &self.mon.name));
         let env = Env {
             cfg: self.cfg.clone(),
             paths: self.paths.clone(),
@@ -268,6 +267,7 @@ impl App {
             stop: stop.clone(),
             paused: paused.clone(),
             cursor: cursor.clone(),
+            screens: screens.clone(),
         };
         let link = Link { to_stage: cmd_tx, wake: Arc::new(|| {}), done: done_rx };
         let client = Client::new(&base);
@@ -275,8 +275,79 @@ impl App {
 
         self.director.cursor.visible = true;
         self.director.park((self.mon.size.0 * 0.5, self.mon.size.1 * 0.5));
-        self.phase = Phase::Running(Run { backend, capture, speech, agent, stop, paused, status, cursor, cmd_rx, done_tx, notes });
+        self.phase = Phase::Running(Run { backend, capture, speech, agent, stop, paused, status, cursor, screens, cmd_rx, done_tx, notes });
         self.ui.screen = Screen::Running;
+    }
+
+    /// Start watching the monitor the agent is on.
+    fn open_capture(&mut self, notes: &mut Vec<String>) -> Option<CaptureHandle> {
+        let enc = EncodeCfg { max_side: self.cfg.video.max_side, quality: self.cfg.video.jpeg_quality, token_budget: self.cfg.video.token_budget, fps: self.cfg.video.fps };
+        // one saved answer of the sharing dialog for each monitor (the dialog is about one screen)
+        let safe: String = self.mon.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let token = self.paths.state().join(format!("screencast_token_{safe}"));
+        let origin = (self.mon.origin.0 as i32, self.mon.origin.1 as i32);
+        let capture = match air_desktop::wayland::start_capture(&self.mon.name, origin, self.cfg.video.fps, enc, self.clock, self.feed.clone(), token) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                notes.push(format!("The agent cannot see the screen: {e}"));
+                None
+            }
+        };
+        self.desk.shared = capture.as_ref().map(|c| c.shared.clone());
+        capture
+    }
+
+    /// The overlay now is on another monitor (`prev` was the one before): move everything the agent has along with it.
+    fn monitor_changed(&mut self, prev: &str) {
+        let name = self.mon.name.clone();
+        log::info!("moved from {prev} to {name} ({}x{})", self.mon.size.0, self.mon.size.1);
+        // what is drawn and written belongs to the monitor it was put on
+        let elsewhere = {
+            let mut w = self.world.lock().unwrap();
+            let old = std::mem::take(&mut *w);
+            self.worlds.insert(prev.to_string(), old);
+            *w = self.worlds.remove(&name).unwrap_or_default();
+            w.bump();
+            self.worlds.iter().filter(|(_, x)| !x.brief().is_empty()).map(|(k, x)| format!("{k}: {}", x.brief())).collect::<Vec<_>>().join("; ")
+        };
+        // the companion appears in its place on the new monitor
+        let (sw, sh) = self.mon.size;
+        let (_, h) = self.ui.size();
+        let up = matches!(self.ui.screen, Screen::Loading | Screen::Running | Screen::Panel);
+        self.center = (sw / 2.0, if up { TOP_MARGIN + h as f32 / 2.0 } else { sh / 2.0 });
+        self.director.park((sw / 2.0, sh / 2.0));
+        self.director.shot = None;
+        // the video: the old monitor's capture is told to stop (it ends in a thread: a dialog may be open in it) and its
+        // late frames are refused; the new monitor's capture starts
+        let old = match &mut self.phase {
+            Phase::Running(r) => r.capture.take(),
+            _ => None,
+        };
+        if let Some(old) = old {
+            old.signal_stop();
+            if let Ok(h) = std::thread::Builder::new().name("capture-stop".into()).spawn(move || {
+                let mut o = old;
+                o.stop();
+            }) {
+                self.cleanups.push(h);
+            }
+        }
+        if matches!(self.phase, Phase::Running(_)) {
+            self.feed.reset(self.clock.now());
+            let mut notes = vec![];
+            let cap = self.open_capture(&mut notes);
+            if let Phase::Running(r) = &mut self.phase {
+                r.capture = cap;
+                r.notes.retain(|n| !n.starts_with("The agent cannot see the screen"));
+                r.notes.extend(notes);
+                r.screens.set(&name, &elsewhere);
+            }
+        }
+        if matches!(self.desk.moving, Move::Busy) {
+            let n = self.desk.monitors.len();
+            let i = self.desk.monitors.iter().position(|m| *m == name).map(|i| i + 1).unwrap_or(1);
+            self.desk.moving = Move::Done(format!("now on {name} (screen {i} of {n}): your companion, your cursor and the video are on this screen from now on. Coordinates are for this screen."));
+        }
     }
 
     fn rescan(&mut self) {
@@ -307,7 +378,11 @@ impl App {
             UiEvent::OpenPanel => self.ui.screen = Screen::Panel,
             UiEvent::ClosePanel => self.ui.screen = Screen::Running,
             UiEvent::SaveSettings(c) => {
+                let moved_to = (matches!(self.phase, Phase::Menu) && c.monitor != self.cfg.monitor && self.desk.monitors.contains(&c.monitor) && c.monitor != self.mon.name).then(|| c.monitor.clone());
                 self.cfg = *c;
+                if moved_to.is_some() {
+                    self.desk.req = moved_to;
+                }
                 if let Err(e) = self.cfg.save(&self.paths) {
                     log::warn!("could not save the settings: {e}");
                 }
@@ -431,8 +506,12 @@ fn scan_models(cfg: &Config, paths: &Paths) -> Vec<ModelInfo> {
 
 impl Frontend for App {
     fn output(&mut self, name: &str, origin: (f32, f32), size: (f32, f32), _scale: i32, all: &[String], layout: (f32, f32, f32, f32)) {
-        self.mon = Mon { name: name.to_string(), origin, size, layout, known: true };
+        let first = !self.mon.known;
+        let prev = std::mem::replace(&mut self.mon, Mon { name: name.to_string(), origin, size, layout, known: true });
+        self.desk.monitors = all.to_vec();
+        self.desk.current = name.to_string();
         self.ui.choices.outputs = all.to_vec();
+        self.ui.choices.current_output = name.to_string();
         self.ui.screen_px = size;
         self.director.set_geometry(Geometry { origin, size });
         self.stage.size = size;
@@ -440,9 +519,17 @@ impl Frontend for App {
         self.stage.invalidate();
         self.desk.origin = origin;
         self.desk.size = size;
+        if !first {
+            self.monitor_changed(&prev.name);
+            return;
+        }
         self.center = (size.0 / 2.0, size.1 / 2.0);
         self.director.park((size.0 / 2.0, size.1 / 2.0));
         self.director.cursor.visible = false;
+    }
+
+    fn switch_failed(&mut self, why: &str) {
+        self.desk.moving = Move::Failed(why.to_string());
     }
 
     fn tick(&mut self, dt: f32) -> Tick {
@@ -460,7 +547,7 @@ impl Frontend for App {
                 match c {
                     Cmd::Batch(id, steps) => {
                         // the panel holds the keyboard: when the agent is about to click or type, let go of it
-                        if steps.iter().any(|s| matches!(s.op, Op::Click { .. } | Op::ClickHold { .. } | Op::Drag { .. } | Op::TypeText { .. })) && self.ui.screen == Screen::Panel {
+                        if steps.iter().any(|s| matches!(s.op, Op::Click { .. } | Op::ClickHold { .. } | Op::Drag { .. } | Op::TypeText { .. } | Op::SwitchMonitor { .. })) && self.ui.screen == Screen::Panel {
                             self.ui.screen = Screen::Running;
                         }
                         self.director.submit(id, steps)
@@ -508,7 +595,7 @@ impl Frontend for App {
         }
         let x = (self.center.0 - w as f32 / 2.0).clamp(0.0, (sw - w as f32).max(0.0));
         let y = (self.center.1 - h as f32 / 2.0).clamp(0.0, (sh - h as f32).max(0.0));
-        Tick { stage_damage, ui: UiLayout { size: (w, h), pos: (x, y), keyboard: self.ui.wants_keyboard() }, quit: self.quit }
+        Tick { stage_damage, ui: UiLayout { size: (w, h), pos: (x, y), keyboard: self.ui.wants_keyboard() }, quit: self.quit, switch: self.desk.req.take() }
     }
 
     fn stage_render(&mut self, rect: IRect, scale: f32, out: &mut Pixmap) {

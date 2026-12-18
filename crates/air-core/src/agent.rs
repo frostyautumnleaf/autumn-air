@@ -65,7 +65,45 @@ impl Status {
     }
 }
 
+/// The monitors, and the one the agent is on. The list is fixed for a run; the rest changes when it switches.
+#[derive(Default)]
+pub struct Screens {
+    names: Mutex<Vec<String>>,
+    current: Mutex<String>,
+    /// what the agent has on the screens it is not on (kept there until it comes back)
+    elsewhere: Mutex<String>,
+}
+
+impl Screens {
+    pub fn new(names: Vec<String>, current: &str) -> Screens {
+        Screens { names: Mutex::new(names), current: Mutex::new(current.to_string()), elsewhere: Mutex::new(String::new()) }
+    }
+    pub fn names(&self) -> Vec<String> {
+        self.names.lock().unwrap().clone()
+    }
+    pub fn set(&self, current: &str, elsewhere: &str) {
+        *self.current.lock().unwrap() = current.to_string();
+        *self.elsewhere.lock().unwrap() = elsewhere.to_string();
+    }
+    /// the line of a step that says which screen this is; None with a single screen
+    pub fn note(&self) -> Option<String> {
+        let names = self.names.lock().unwrap();
+        if names.len() < 2 {
+            return None;
+        }
+        let cur = self.current.lock().unwrap();
+        let n = names.iter().position(|x| *x == *cur).map(|i| i + 1).unwrap_or(1);
+        let mut s = format!("You are on screen {} of {} ({}); the video is this screen.", n, names.len(), cur);
+        let e = self.elsewhere.lock().unwrap();
+        if !e.is_empty() {
+            s.push_str(&format!(" Kept on the other screens: {e}."));
+        }
+        Some(s)
+    }
+}
+
 pub struct Env {
+    pub screens: Arc<Screens>,
     pub cfg: Config,
     pub paths: Paths,
     pub clock: Clock,
@@ -94,8 +132,8 @@ impl Link {
     }
 }
 
-pub fn system_prompt() -> String {
-    "You are Autumn, a small autumn spirit that lives on the user's desktop and helps them. You have no body: you see the user's screen as a live video, you hear what they say (it reaches you as text) and you act only by calling tools. The cursor you move is your own; it is not the user's mouse.\n\
+pub fn system_prompt(screens: &[String]) -> String {
+    let mut p = "You are Autumn, a small autumn spirit that lives on the user's desktop and helps them. You have no body: you see the user's screen as a live video, you hear what they say (it reaches you as text) and you act only by calling tools. The cursor you move is your own; it is not the user's mouse.\n\
 \n\
 How a step works\n\
 - Every step you get a piece of the live screen video (timestamped frames, about 24 a second), then anything the user said or typed, then the list of what you have put on the screen.\n\
@@ -113,7 +151,12 @@ Talking to the user\n\
 Acting on the desktop\n\
 - click, click_hold, drag and type_text act on the real desktop. Click a text field before you type into it. Never delete, buy, send, close or change anything the user did not ask for; when unsure, ask in a text box first.\n\
 - Use draw to point at things (circle, underline, arrow) and remove the drawing afterwards with draw_clear. Give every drawing a name.\n\
-- screenshot saves a picture of a rectangle of the screen for the user.".to_string()
+- screenshot saves a picture of a rectangle of the screen for the user.".to_string();
+    if screens.len() >= 2 {
+        let list: Vec<String> = screens.iter().enumerate().map(|(i, n)| format!("{} = {}", i + 1, n)).collect();
+        p.push_str(&format!("\n\nSeveral screens\n- The user has {} screens: {}. You see and work on one at a time; every step says which one you are on, and the video is that screen.\n- switch_monitor moves you to another screen: your companion, your cursor and everything you write and draw go there, and from the next step the video is the new screen's. Use it when the user asks you to look at or work on another screen, or when what you need is there; otherwise stay where you are.\n- Coordinates always mean the screen you are on. Your drawings and text boxes stay on the screen where you made them and are there again when you return.", screens.len(), list.join(", ")));
+    }
+    p
 }
 
 fn clock_time() -> String {
@@ -121,7 +164,8 @@ fn clock_time() -> String {
 }
 
 /// the text of the last message of a step (the video part goes with it)
-pub fn compose_tail(now: f64, t0: f64, t1: f64, n_frames: usize, events: &[UserEvent], speaking_since: Option<f64>, transcribing: bool, cursor: P, world: &World) -> String {
+#[allow(clippy::too_many_arguments)]
+pub fn compose_tail(now: f64, t0: f64, t1: f64, n_frames: usize, events: &[UserEvent], speaking_since: Option<f64>, transcribing: bool, cursor: P, world: &World, screen: Option<&str>) -> String {
     use std::fmt::Write;
     let mut s = String::new();
     let _ = writeln!(s, "[time {} | session {:.1}s | video {:.1}s to {:.1}s, {} frames]", clock_time(), now, t0, t1, n_frames);
@@ -140,6 +184,9 @@ pub fn compose_tail(now: f64, t0: f64, t1: f64, n_frames: usize, events: &[UserE
     }
     if speaking_since.is_none() && transcribing {
         let _ = writeln!(s, "The user has just spoken: the words are being turned into text and arrive in a moment.");
+    }
+    if let Some(n) = screen {
+        let _ = writeln!(s, "{n}");
     }
     let _ = writeln!(s, "Your cursor is at ({:.0},{:.0}).", cursor.0, cursor.1);
     let _ = writeln!(s, "What you have on the screen:\n{}", world.summary());
@@ -228,8 +275,8 @@ fn idle_for(env: &Env, ms: u64) {
 }
 
 pub fn run(env: Env, link: Link, client: Client, model: String) {
-    let system = system_prompt();
-    let tools = tools::schemas();
+    let system = system_prompt(&env.screens.names());
+    let tools = tools::schemas(&env.screens.names());
     let ctx = env.cfg.strata.context as usize;
     let mut history = History::load(&env.paths.history_file(), env.cfg.agent.history_requests, ctx / 2);
     let mut last_end = env.clock.now() - 0.4;
@@ -272,7 +319,7 @@ pub fn run(env: Env, link: Link, client: Client, model: String) {
         let cursor = *env.cursor.lock().unwrap();
         let tail_text = {
             let w = env.world.lock().unwrap();
-            compose_tail(env.clock.now(), t0, t1, frames.len(), &pending, speaking, env.inbox.is_transcribing(), cursor, &w)
+            compose_tail(env.clock.now(), t0, t1, frames.len(), &pending, speaking, env.inbox.is_transcribing(), cursor, &w, env.screens.note().as_deref())
         };
         let mut content = vec![json!({"type": "text", "text": tail_text})];
         if !frames.is_empty() {
@@ -442,10 +489,27 @@ mod tests {
         let mut w = World::default();
         w.texts.insert("main".into(), crate::world::TextBox { name: "main".into(), pos: (10.0, 20.0), text: "hi".into(), shown: 2, color: crate::world::Rgba::PARCHMENT, size: 26.0, thickness: 1, wrap: 400.0, rev: 0 });
         let ev = vec![UserEvent { source: Source::Voice, t0: 1.0, t1: 2.5, text: "open the browser".into() }];
-        let t = compose_tail(3.0, 2.0, 3.0, 24, &ev, Some(2.9), false, (500.0, 500.0), &w);
+        let t = compose_tail(3.0, 2.0, 3.0, 24, &ev, Some(2.9), false, (500.0, 500.0), &w, None);
         assert!(t.contains("The user said (voice, 1.0s to 2.5s): open the browser"));
         assert!(t.contains("speaking right now"));
         assert!(t.contains("text box \"main\" at (10,20)"));
+    }
+
+    #[test]
+    fn several_screens_add_a_tool_a_prompt_section_and_a_tail_line() {
+        let one = vec!["DP-1".to_string()];
+        let two = vec!["DP-1".to_string(), "HDMI-A-1".to_string()];
+        let has = |t: &[Value]| t.iter().any(|x| x["function"]["name"] == "switch_monitor");
+        assert!(!has(&tools::schemas(&one)) && has(&tools::schemas(&two)));
+        assert!(!system_prompt(&one).contains("switch_monitor") && system_prompt(&two).contains("1 = DP-1, 2 = HDMI-A-1"));
+        let s = Screens::new(two.clone(), "HDMI-A-1");
+        assert!(s.note().unwrap().starts_with("You are on screen 2 of 2 (HDMI-A-1)"));
+        s.set("DP-1", "text boxes \"main\"");
+        let n = s.note().unwrap();
+        assert!(n.contains("screen 1 of 2") && n.contains("Kept on the other screens: text boxes \"main\""), "{n}");
+        assert!(Screens::new(one, "DP-1").note().is_none());
+        let t = compose_tail(3.0, 2.0, 3.0, 24, &[], None, false, (1.0, 2.0), &World::default(), Some(&n));
+        assert!(t.contains("screen 1 of 2"));
     }
 
     #[test]

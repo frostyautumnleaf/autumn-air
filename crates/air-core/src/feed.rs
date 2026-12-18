@@ -25,24 +25,41 @@ pub struct Frame {
 
 #[derive(Default)]
 pub struct Feed {
-    frames: Mutex<VecDeque<Arc<Frame>>>,
+    frames: Mutex<Ring>,
+}
+
+#[derive(Default)]
+struct Ring {
+    q: VecDeque<Arc<Frame>>,
+    /// frames stamped before this are refused (see `reset`)
+    floor: f64,
 }
 
 impl Feed {
     pub fn push(&self, f: Frame) {
-        let mut q = self.frames.lock().unwrap();
-        let t = f.t;
-        q.push_back(Arc::new(f));
-        while q.front().is_some_and(|f| t - f.t > 10.0) {
-            q.pop_front();
+        let mut r = self.frames.lock().unwrap();
+        if f.t < r.floor {
+            return;
         }
+        let t = f.t;
+        r.q.push_back(Arc::new(f));
+        while r.q.front().is_some_and(|f| t - f.t > 10.0) {
+            r.q.pop_front();
+        }
+    }
+    /// Forget every frame so far and refuse any stamped before `floor`: another screen is watched from now on, and
+    /// a frame of the old one that is still on its way must not end up in the same video.
+    pub fn reset(&self, floor: f64) {
+        let mut r = self.frames.lock().unwrap();
+        r.q.clear();
+        r.floor = floor;
     }
     /// frames newer than `t`, oldest first (they stay in the ring)
     pub fn since(&self, t: f64) -> Vec<Arc<Frame>> {
-        self.frames.lock().unwrap().iter().filter(|f| f.t > t).cloned().collect()
+        self.frames.lock().unwrap().q.iter().filter(|f| f.t > t).cloned().collect()
     }
     pub fn newest(&self) -> Option<Arc<Frame>> {
-        self.frames.lock().unwrap().back().cloned()
+        self.frames.lock().unwrap().q.back().cloned()
     }
 }
 

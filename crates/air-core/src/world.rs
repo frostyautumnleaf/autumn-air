@@ -127,6 +127,18 @@ impl World {
         self.rev += 1;
     }
 
+    /// a few words on what is in here, "" when nothing is
+    pub fn brief(&self) -> String {
+        let mut parts = vec![];
+        if !self.texts.is_empty() {
+            parts.push(format!("text boxes {}", self.texts.keys().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ")));
+        }
+        if !self.drawings.is_empty() {
+            parts.push(format!("drawings {}", self.drawings.keys().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ")));
+        }
+        parts.join(" and ")
+    }
+
     /// what the agent is told about its own drawings and text boxes (compact on purpose)
     pub fn summary(&self) -> String {
         let mut s = String::new();

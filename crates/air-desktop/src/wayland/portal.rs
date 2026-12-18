@@ -18,13 +18,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-pub fn start(fps: u32, cfg: EncodeCfg, clock: Clock, feed: Arc<Feed>, token_file: PathBuf) -> CaptureHandle {
+/// `expect`: the name and the top-left corner of the screen that was meant, to tell the user when the dialog was answered with another one
+pub fn start(fps: u32, cfg: EncodeCfg, clock: Clock, feed: Arc<Feed>, token_file: PathBuf, expect: Option<(String, (i32, i32))>) -> CaptureHandle {
     let shared = Arc::new(CaptureShared::default());
     let sh = shared.clone();
     let t = std::thread::Builder::new()
         .name("portal".into())
         .spawn(move || {
-            if let Err(e) = run(fps, cfg, clock, feed, token_file, &sh) {
+            if let Err(e) = run(fps, cfg, clock, feed, token_file, expect, &sh) {
                 log::error!("screen capture: {e}");
                 *sh.error.lock().unwrap() = e;
             }
@@ -38,7 +39,7 @@ struct Got {
     fd: OwnedFd,
 }
 
-fn run(fps: u32, cfg: EncodeCfg, clock: Clock, feed: Arc<Feed>, token_file: PathBuf, sh: &Arc<CaptureShared>) -> Result<(), String> {
+fn run(fps: u32, cfg: EncodeCfg, clock: Clock, feed: Arc<Feed>, token_file: PathBuf, expect: Option<(String, (i32, i32))>, sh: &Arc<CaptureShared>) -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let token = std::fs::read_to_string(&token_file).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
     *sh.note.lock().unwrap() = if token.is_some() { "asking the desktop for the screen".into() } else { "waiting for you to allow screen sharing in the system dialog".into() };
@@ -71,6 +72,14 @@ fn run(fps: u32, cfg: EncodeCfg, clock: Clock, feed: Arc<Feed>, token_file: Path
         let stream = response.streams().first().ok_or("the desktop shared no screen")?.clone();
         if let (Some(pos), Some(size)) = (stream.position(), stream.size()) {
             log::info!("sharing the screen at {},{} size {}x{}", pos.0, pos.1, size.0, size.1);
+            if let Some((name, at)) = &expect {
+                if pos != *at {
+                    // not fatal (the picture still flows), but the agent would work on one screen and watch another
+                    let why = format!("the screen you shared is not {name}: pick {name} in the sharing dialog (delete the saved answer in the state folder to be asked again)");
+                    log::warn!("{why}");
+                    *sh.error.lock().unwrap() = why;
+                }
+            }
         }
         let fd = proxy.open_pipe_wire_remote(&session, Default::default()).await.map_err(|e| e.to_string())?;
         Ok::<_, String>((Got { node: stream.pipe_wire_node_id(), fd }, session, proxy))

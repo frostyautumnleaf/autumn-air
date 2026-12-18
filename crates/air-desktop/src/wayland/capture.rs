@@ -104,6 +104,7 @@ fn run(monitor: &str, fps: u32, cfg: EncodeCfg, clock: &Clock, feed: &Feed, sh: 
     let period = Duration::from_secs_f32(1.0 / fps.max(1) as f32);
     let mut pool: Option<(wl_shm_pool::WlShmPool, wl_buffer::WlBuffer, memmap2::MmapMut, (u32, u32, u32, wl_shm::Format))> = None;
     let mut fails = 0;
+    let mut wide: Vec<u8> = vec![];
     while !sh.stop.load(Ordering::Relaxed) {
         let t0 = Instant::now();
         st.info = None;
@@ -142,12 +143,27 @@ fn run(monitor: &str, fps: u32, cfg: EncodeCfg, clock: &Clock, feed: &Feed, sh: 
         }
         fails = 0;
         let (w, h, stride, fmt) = pool.as_ref().map(|p| p.3).unwrap();
-        let rgb_order = matches!(fmt, wl_shm::Format::Xbgr8888 | wl_shm::Format::Abgr8888);
-        if !matches!(fmt, wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 | wl_shm::Format::Xbgr8888 | wl_shm::Format::Abgr8888) {
-            return Err(format!("the compositor captures in the format {fmt:?}, which is not supported yet"));
-        }
         let map = &pool.as_ref().unwrap().2;
-        publish(sh, feed, clock, map, w, h, stride, rgb_order, cfg);
+        match fmt {
+            wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => publish(sh, feed, clock, map, w, h, stride, false, cfg),
+            wl_shm::Format::Xbgr8888 | wl_shm::Format::Abgr8888 => publish(sh, feed, clock, map, w, h, stride, true, cfg),
+            // 24 bits a pixel (some compositors capture that way): widen to four bytes, the rest of the program reads those
+            wl_shm::Format::Bgr888 | wl_shm::Format::Rgb888 => {
+                wide.resize((w * h * 4) as usize, 255);
+                for y in 0..h as usize {
+                    let src = &map[y * stride as usize..y * stride as usize + w as usize * 3];
+                    let dst = &mut wide[y * w as usize * 4..(y + 1) * w as usize * 4];
+                    for (s, d) in src.chunks_exact(3).zip(dst.chunks_exact_mut(4)) {
+                        d[0] = s[0];
+                        d[1] = s[1];
+                        d[2] = s[2];
+                    }
+                }
+                // the DRM name lists the high byte first: Bgr888 is red, green, blue in memory
+                publish(sh, feed, clock, &wide, w, h, w * 4, fmt == wl_shm::Format::Bgr888, cfg);
+            }
+            other => return Err(format!("the compositor captures in the format {other:?}, which is not supported yet")),
+        }
         if let Some(rest) = period.checked_sub(t0.elapsed()) {
             std::thread::sleep(rest);
         }
