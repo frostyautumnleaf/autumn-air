@@ -46,7 +46,7 @@ pub fn run(cfg: Config, paths: Paths, model: ModelInfo, external: Option<String>
         let name = ureq::get(format!("{base}/v1/models")).call().ok().and_then(|mut r| r.body_mut().read_json::<serde_json::Value>().ok()).and_then(|v| v["data"][0]["id"].as_str().map(str::to_string)).unwrap_or_else(|| "model".into());
         return send(Launch::Ready { backend: None, base, model: name });
     }
-    let ins = match strata::locate(&cfg.strata) {
+    let ins = match strata::locate(&cfg.strata, &paths) {
         Ok(i) => i,
         Err(e) => return send(Launch::Failed(e)),
     };

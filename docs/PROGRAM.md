@@ -5,8 +5,10 @@
 - a Wayland desktop. Tested on a wlroots compositor (sway) and KDE Plasma. The overlay needs
   `zwlr_layer_shell_v1`, which KDE, sway, Hyprland and most others offer (GNOME does not).
 - **strata-autumn-edition**, built (`build/strata`, and `build-vision/bin/strata-vision` for video).
-  Autumn Air finds it in `~/strata-autumn-edition`, `~/.local/share/strata-autumn-edition`, the folder named
-  by `STRATA_ROOT`, or `[strata] root` in its settings.
+  **Settings > Backend (Strata) > Install** downloads and builds it for you (see "Installing and updating the
+  backend" below). If you have it already, Autumn Air finds it in `[strata] root` of its settings, the folder
+  named by `STRATA_ROOT`, the `strata-autumn-edition` folder inside the Autumn Air folder (where Install puts it),
+  `~/strata-autumn-edition` or `~/.local/share/strata-autumn-edition`.
 - a **Qwen3.5 / Qwen3.6 GGUF with its vision file** (`mmproj*.gguf` in the same folder). The model must read
   video, so a model without a vision projector is refused with a message. Dense Qwen3.5 models work since
   strata-autumn-edition gained dense Qwen3.5 support; the 4B is fine to try, a bigger model is better at
@@ -29,9 +31,10 @@ autumn_air/
   whisper/           Whisper models
   screenshots/       what the agent's screenshot tool saved
   strata/            tokenizer packs and run configs Autumn Air makes for Strata
+  strata-autumn-edition/   the backend, when Settings > Install put it here (its own git checkout)
   state/history.json the latest 100 requests with the agent's answers (no video)
   state/screencast_token_<monitor>   the remembered answer of the screen sharing dialog, one for each monitor (KDE, GNOME)
-  logs/              autumn-air.log, strata.log
+  logs/              autumn-air.log, strata.log, strata-setup.log (the install and update output)
 ```
 
 ## Running
@@ -61,7 +64,32 @@ the agent is about to click or type, so the keyboard goes to the app and not to 
 frames a second, video size (the screen's own size by default), whether the video is made on the GPU (on by default), context size, KV cache type (fp8 default), requests kept, speech on/off,
 Whisper model, microphone, whether the agent may click and type, whether the text it writes on the screen has a dark box
 and an amber outline behind it (**off** by default: only the letters, with a soft shadow; `[agent] text_frame` in
-`config.toml`), the model folder, and where strata-autumn-edition is.
+`config.toml`), the model folder, where strata-autumn-edition is, and the backend's Install / Check for updates / Update button.
+
+## Installing and updating the backend
+
+The Backend (Strata) row at the bottom of Settings does what a first-time user would otherwise do by hand:
+
+| State shown | Button | What it does |
+| --- | --- | --- |
+| not installed | **Install** | downloads strata-autumn-edition from GitHub into the Autumn Air folder (about 230 MB, `git clone`), makes a Python environment for it (`terminal/.venv`, the pinned packages plus cmake and ninja), compiles the engine and the video reader for the graphics cards in this PC (CUDA, `nvidia-smi` names the architecture) |
+| not built yet | **Build it** | the folder is there (or an install or update was stopped half way): runs the missing compile steps again |
+| installed, `ecc1fdc, 2026-12-18` | **Check for updates** | asks GitHub (`git fetch`) whether the branch has new commits |
+| N new changes available | **Update** | `git merge --ff-only`, then the same steps as Install: only what changed is compiled again, so it takes seconds to minutes |
+| installing / updating | **Stop installing** | stops it, compilers included; the Settings row shows the step ("3 of 4: compiling the engine"), a progress bar, the time and the last line of output |
+| did not work | **Try again** | the reason is written under the row (a missing tool, no network, a compile error); the full output is in `logs/strata-setup.log` |
+
+What it needs from the system: Linux, `git`, the CUDA toolkit (`nvcc`; found on the PATH, in `CUDA_HOME`, `/usr/local/cuda` or
+`/opt/cuda`), a C++ compiler and Python 3.10 or newer with venv. It says which of them is missing; it never runs
+`sudo`. An install takes about 5 minutes on a 16-thread PC (the compile uses half the threads at low priority) and up to
+half an hour on a small one. The program also asks GitHub once when it starts (quietly: no message when the PC is
+offline), so Settings already shows "new changes available" when you open it.
+
+Update only goes ahead on a copy that has nothing of its own: it refuses when files are changed and not committed, or
+when the copy has commits GitHub does not have, and says so. A copy you set yourself in "strata-autumn-edition folder"
+is updated the same way if it is a git checkout. While an install or update runs, Start is refused with a message, and
+closing Autumn Air stops it. Other systems than Linux: build by hand as the README of strata-autumn-edition says and set
+its folder.
 
 ## How it works
 

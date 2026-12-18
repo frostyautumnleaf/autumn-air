@@ -7,5 +7,6 @@ pub mod gguf;
 pub mod history;
 pub mod paths;
 pub mod strata;
+pub mod strata_setup;
 pub mod tools;
 pub mod world;

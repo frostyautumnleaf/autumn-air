@@ -7,7 +7,8 @@
 #
 # strata-autumn-edition (the backend) is found through, in this order: [strata] root in the settings,
 # $STRATA_ROOT, a folder called strata-autumn-edition (or Strata-Laminated) next to this one,
-# ~/strata-autumn-edition, ~/.local/share/strata-autumn-edition.
+# the strata-autumn-edition folder inside the Autumn Air folder (what Settings > Install makes), ~/strata-autumn-edition,
+# ~/.local/share/strata-autumn-edition. Settings can also install and update it.
 set -eu
 
 cd "$(dirname "$(readlink -f "$0")")"

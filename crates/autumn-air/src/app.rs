@@ -18,6 +18,7 @@ use air_speech::{Input, SpeechHandle};
 use air_stage::font::{FontMetrics, Fonts};
 use air_stage::render::{IRect, Stage};
 use air_stage::tiny_skia::Pixmap;
+use air_core::strata_setup::{Op as SetupOp, Setup, State as SetupState};
 use air_stage::ui::{Choices, RunInfo, Screen, Ui, UiEvent, UiInput};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -93,6 +94,8 @@ pub struct App {
     mon: Mon,
     phase: Phase,
     cleanups: Vec<JoinHandle<()>>,
+    /// installing and updating strata-autumn-edition (Settings)
+    setup: Setup,
     info: RunInfo,
     /// centre of the companion's window on the monitor
     center: (f32, f32),
@@ -132,6 +135,11 @@ impl App {
         director.type_cps = cfg.agent.type_cps;
         let mut stage = Stage::new(fonts.clone(), &cfg.cursor, size);
         stage.text_frame = cfg.agent.text_frame;
+        let setup = Setup::new(&paths, &cfg.strata);
+        if opts.backend.is_none() && setup.snapshot().state == SetupState::Installed {
+            // is there anything new? (quietly: offline is no error)
+            setup.start(SetupOp::Check, &cfg.strata, true);
+        }
         let mut desk = Desk::new(paths.screenshots());
         desk.allow = cfg.agent.allow_input && !opts.no_input;
         Ok(App {
@@ -150,6 +158,7 @@ impl App {
             mon: Mon { name: String::new(), origin: (0.0, 0.0), size, layout: (0.0, 0.0, size.0, size.1), known: false },
             phase: Phase::Menu,
             cleanups: vec![],
+            setup,
             info: RunInfo::default(),
             center: (size.0 / 2.0, size.1 / 2.0),
             auto_started: false,
@@ -170,6 +179,10 @@ impl App {
 
     fn start(&mut self) {
         if !matches!(self.phase, Phase::Menu) {
+            return;
+        }
+        if matches!(self.setup.snapshot().state, SetupState::Working(_)) {
+            self.ui.screen = Screen::Error("strata-autumn-edition is being installed or updated. Wait until it is finished: Settings shows how far it is.".into());
             return;
         }
         let model = match self.pick_model() {
@@ -394,7 +407,9 @@ impl App {
                 self.director.text_cps = self.cfg.agent.text_cps;
                 self.director.type_cps = self.cfg.agent.type_cps;
                 self.rescan();
+                self.setup.refresh(&self.cfg.strata);
             }
+            UiEvent::Strata(op) => self.setup.start(op, &self.cfg.strata, false),
             UiEvent::Rescan(c) => {
                 let mut c = *c;
                 c.model.path = c.model.path.take();
@@ -486,6 +501,7 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.setup.shutdown();
         self.stop();
         for h in self.cleanups.drain(..) {
             let _ = h.join();
@@ -610,6 +626,7 @@ impl Frontend for App {
     }
 
     fn ui_render(&mut self, dt: f32, input: &UiInput, scale: f32) -> Pixmap {
+        self.ui.choices.strata = self.setup.snapshot();
         let (mut pm, events) = self.ui.render(dt, input, &self.info, &self.cfg, scale);
         for e in events {
             self.handle(e);

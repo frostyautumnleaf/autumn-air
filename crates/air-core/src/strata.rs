@@ -24,7 +24,9 @@ fn first_existing(c: &[PathBuf]) -> Option<PathBuf> {
     c.iter().find(|p| p.exists()).cloned()
 }
 
-pub fn locate(cfg: &StrataCfg) -> Result<Install, String> {
+/// the folders that may hold strata-autumn-edition, best first: the setting, `STRATA_ROOT`, the copy Autumn Air
+/// installs into its own folder, and the usual places
+fn roots(cfg: &StrataCfg, paths: &Paths) -> Vec<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
     let mut roots: Vec<PathBuf> = vec![];
     if let Some(r) = &cfg.root {
@@ -33,17 +35,28 @@ pub fn locate(cfg: &StrataCfg) -> Result<Install, String> {
     if let Some(r) = std::env::var_os("STRATA_ROOT") {
         roots.push(r.into());
     }
+    roots.push(paths.root.join(crate::strata_setup::FOLDER));
     roots.extend([home.join("strata-autumn-edition"), home.join(".local/share/strata-autumn-edition"), home.join(".local/share/strata")]);
-    let root = roots.iter().find(|r| r.join("terminal/bin/strata").exists()).cloned().ok_or_else(|| {
-        "strata-autumn-edition was not found: set [strata] root in config.toml to its folder (the one with terminal/bin/strata)".to_string()
+    roots
+}
+
+/// the strata-autumn-edition folder in use (built or not), if there is one
+pub fn find_root(cfg: &StrataCfg, paths: &Paths) -> Option<PathBuf> {
+    roots(cfg, paths).into_iter().find(|r| r.join("terminal/bin/strata").exists())
+}
+
+pub fn locate(cfg: &StrataCfg, paths: &Paths) -> Result<Install, String> {
+    let home = dirs::home_dir().unwrap_or_default();
+    let root = find_root(cfg, paths).ok_or_else(|| {
+        "strata-autumn-edition is not installed. Open Settings and press Install (it downloads and builds it), or set the folder of a copy you have.".to_string()
     })?;
     let bin = root.join("terminal/bin/strata");
     let engine = cfg.engine.clone().filter(|p| p.exists()).or_else(|| first_existing(&[root.join("build/strata"), root.join("build/bin/strata"), root.join("bin/strata")]))
-        .ok_or("the Strata engine is not built: build it in the strata-autumn-edition folder (see its README) or set [strata] engine")?;
+        .ok_or("the Strata engine is not built yet. Open Settings and press Install to build it, or build it by hand (see the README of strata-autumn-edition).")?;
     let vision = cfg.vision.clone().filter(|p| p.exists()).or_else(|| first_existing(&[root.join("build-vision/bin/strata-vision"), root.join("build/bin/strata-vision")]))
-        .ok_or("the Strata vision reader (strata-vision) is not built: Autumn Air feeds the model video, which needs it; or set [strata] vision")?;
+        .ok_or("the Strata video reader (strata-vision) is not built yet. Autumn Air feeds the model video, which needs it. Open Settings and press Install to build it.")?;
     let python = cfg.python.clone().filter(|p| p.exists()).or_else(|| {
-        first_existing(&[home.join(".local/share/strata/terminal/current/python/bin/python3"), root.join("terminal/python/bin/python3"), PathBuf::from("/usr/bin/python3")])
+        first_existing(&[root.join("terminal/.venv/bin/python"), home.join(".local/share/strata/terminal/current/python/bin/python3"), root.join("terminal/python/bin/python3"), PathBuf::from("/usr/bin/python3")])
     }).ok_or("no Python found for Strata's terminal: set [strata] python")?;
     Ok(Install { root, bin, engine, vision, python })
 }

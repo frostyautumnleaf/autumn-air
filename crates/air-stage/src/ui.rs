@@ -9,6 +9,7 @@ use crate::render::rrect_path;
 use air_core::agent::AgentState;
 use air_core::config::Config;
 use air_core::gguf::ModelInfo;
+use air_core::strata_setup::{Op as SetupOp, Snapshot as SetupSnapshot, State as SetupState};
 use resvg::tiny_skia::{self as sk, Color, FillRule, Paint, Pixmap, PixmapPaint, Transform};
 use std::rc::Rc;
 
@@ -55,6 +56,8 @@ pub enum UiEvent {
     SaveSettings(Box<Config>),
     /// the model folder changed: search it
     Rescan(Box<Config>),
+    /// install, check or update strata-autumn-edition (or cancel that)
+    Strata(SetupOp),
 }
 
 #[derive(Default, Clone)]
@@ -79,6 +82,8 @@ pub struct Choices {
     /// the monitor the companion is on now
     pub current_output: String,
     pub mics: Vec<String>,
+    /// strata-autumn-edition: installed or not, new changes, and the progress of an install
+    pub strata: SetupSnapshot,
 }
 
 #[derive(Clone, Copy)]
@@ -250,14 +255,19 @@ impl Ui {
     }
 
     fn natural(&self) -> (u32, u32) {
-        match self.screen {
+        match &self.screen {
             Screen::Menu => (460, 560),
-            Screen::Settings => (800, 870),
+            Screen::Settings => (800, 958),
             Screen::Loading => (420, 340),
             Screen::Running => (176, 176),
             Screen::Panel => (420, 366),
-            Screen::Error(_) => (460, 420),
+            Screen::Error(e) => (460, 568 + 17 * self.error_lines(e).len() as u32),
         }
+    }
+
+    /// the words of an error, wrapped to the width of the menu (at most eight lines)
+    fn error_lines(&self, e: &str) -> Vec<String> {
+        self.fonts.wrap(e, 13.0, false, 400.0).into_iter().take(8).map(|l| l.1).collect()
     }
 
     pub fn wants_keyboard(&self) -> bool {
@@ -349,10 +359,11 @@ impl Ui {
                 p.text((w - mw) / 2.0, 322.0, &model, 14.0, DIM, 1);
                 let mut y = 342.0;
                 if let Screen::Error(e) = &self.screen {
-                    for (i, line) in self.fonts.wrap(e, 13.0, false, w - 60.0).iter().take(3).enumerate() {
-                        p.text(30.0, y + 8.0 + i as f32 * 17.0, &line.1, 13.0, WARN, 1);
+                    let lines = self.error_lines(e);
+                    for (i, line) in lines.iter().enumerate() {
+                        p.text(30.0, y + 12.0 + i as f32 * 17.0, line, 13.0, WARN, 1);
                     }
-                    y += 62.0;
+                    y += 16.0 + lines.len() as f32 * 17.0;
                 } else {
                     y += 8.0;
                 }
@@ -632,6 +643,50 @@ impl Ui {
                 if let Some(v) = field(&mut p, &mut y, "strata-autumn-edition folder", Field::StrataRoot, root, &mut self.edit, CREAM) {
                     d.strata.root = if v.is_empty() { None } else { Some(v.into()) };
                 }
+                // strata-autumn-edition: install, check for updates, update
+                let st = &ch.strata;
+                let r = row(&mut p, &mut y, "Backend (Strata)");
+                let working = matches!(st.state, SetupState::Working(_));
+                let (status, tint, label, op, look): (String, [u8; 4], &str, Option<SetupOp>, Look) = match &st.state {
+                    SetupState::NotInstalled => ("not installed".into(), WARN, "Install", Some(SetupOp::Install), Look::Primary),
+                    SetupState::NotBuilt => ("not built yet".into(), WARN, "Build it", Some(SetupOp::Install), Look::Primary),
+                    SetupState::Installed => (format!("installed, {}", st.version), CREAM, "Check for updates", Some(SetupOp::Check), Look::Plain),
+                    SetupState::Checking => ("asking GitHub...".into(), DIM, "", None, Look::Plain),
+                    SetupState::UpToDate => (format!("up to date, {}", st.version), [140, 205, 130, 255], "Check again", Some(SetupOp::Check), Look::Plain),
+                    SetupState::UpdateAvailable(n) => (format!("{n} new change{} available", if *n == 1 { "" } else { "s" }), AMBER, "Update", Some(SetupOp::Update), Look::Primary),
+                    SetupState::Working(o) => (if *o == SetupOp::Update { "updating..." } else { "installing..." }.into(), AMBER, if *o == SetupOp::Update { "Stop updating" } else { "Stop installing" }, Some(SetupOp::Cancel), Look::Danger),
+                    SetupState::Failed(o) => ("did not work".into(), WARN, "Try again", Some(*o), Look::Plain),
+                };
+                p.text(r.x, r.y + r.h / 2.0 + 5.0, &status, 15.0, tint, 1);
+                if let Some(o) = op {
+                    if button(&mut p, R::new(r.x + r.w - 190.0, r.y - 1.0, 190.0, r.h + 2.0), label, look) {
+                        ev.push(UiEvent::Strata(o));
+                    }
+                }
+                // the line below: progress while it works, the reason when it did not, else where it is
+                let top = y;
+                if working {
+                    let secs = st.secs as u32;
+                    p.text(label_x, top + 12.0, &st.step, 13.0, CREAM, 1);
+                    let clock = format!("{}:{:02}", secs / 60, secs % 60);
+                    let cw = p.width(&clock, 13.0, false);
+                    p.text(w - 34.0 - cw, top + 12.0, &clock, 13.0, DIM, 1);
+                    let bar = R::new(label_x, top + 19.0, w - 68.0, 6.0);
+                    p.rrect(bar, 3.0, [90, 74, 62, 255], None);
+                    p.rrect(R::new(bar.x, bar.y, (bar.w * st.progress).max(6.0), bar.h), 3.0, AMBER, None);
+                    let tail: String = st.detail.chars().take(110).collect();
+                    p.text(label_x, top + 40.0, &tail, 12.0, DIM, 1);
+                } else {
+                    let (text, col) = match &st.state {
+                        SetupState::Failed(_) => (st.detail.clone(), WARN),
+                        SetupState::NotInstalled => ("Downloads strata-autumn-edition (about 230 MB) into the Autumn Air folder and compiles it for your graphics card. Needs git, the CUDA toolkit, g++ and Python 3.10 or newer; takes 5 to 30 minutes.".to_string(), DIM),
+                        _ if !st.detail.is_empty() => (st.detail.clone(), DIM),
+                        _ => (st.root.as_ref().map(|r| format!("in {}", r.display())).unwrap_or_default(), DIM),
+                    };
+                    for (i, l) in self.fonts.wrap(&text, 12.5, false, w - 68.0).iter().take(3).enumerate() {
+                        p.text(label_x, top + 12.0 + i as f32 * 15.0, &l.1, 12.5, col, 1);
+                    }
+                }
                 let by = h - 66.0;
                 if button(&mut p, R::new(w - 34.0 - 150.0 - 14.0 - 130.0, by, 130.0, 44.0), "Cancel", Look::Plain) {
                     self.screen = self.before_settings.clone();
@@ -640,7 +695,8 @@ impl Ui {
                 }
                 if button(&mut p, R::new(w - 34.0 - 150.0, by, 150.0, 44.0), "Save", Look::Primary) {
                     ev.push(UiEvent::SaveSettings(Box::new(self.draft.clone())));
-                    self.screen = self.before_settings.clone();
+                    // a message about the old settings (no model, ...) does not stay on the menu
+                    self.screen = if matches!(self.before_settings, Screen::Error(_)) { Screen::Menu } else { self.before_settings.clone() };
                     self.edit = None;
                 }
             }

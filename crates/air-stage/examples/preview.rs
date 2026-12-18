@@ -89,7 +89,7 @@ fn main() {
     cfg.model.path = Some("/models/Qwen3.5-4B/Qwen3.5-4B-UD-Q8_K_XL.gguf".into());
     cfg.model.dirs = vec!["/mnt/terrabyte/ai/models".into()];
     let mut ui = Ui::new(fonts.clone(), &cfg);
-    ui.choices = Choices { models: air_core::gguf::scan(&["/mnt/terrabyte/ai/models/Qwen3.5-4B".into()]), current_output: "DP-1".into(), outputs: vec!["DP-1".into(), "HDMI-A-1".into()], mics: vec!["Built-in".into()] };
+    ui.choices = Choices { models: air_core::gguf::scan(&["/mnt/terrabyte/ai/models/Qwen3.5-4B".into()]), current_output: "DP-1".into(), outputs: vec!["DP-1".into(), "HDMI-A-1".into()], mics: vec!["Built-in".into()], ..Default::default() };
     let info = RunInfo { loading_text: "Loading the model into the GPU".into(), loading_secs: 14.0, state: Some(air_core::agent::AgentState::Thinking), step_ms: 410, prompt_tokens: 1650, reused_tokens: 1230, requests: 12, ..Default::default() };
     for (name, scr) in [("menu", Screen::Menu), ("loading", Screen::Loading), ("running", Screen::Running), ("panel", Screen::Panel), ("settings", Screen::Settings), ("error", Screen::Error("The Strata engine is not built: build it in the strata-autumn-edition folder.".into()))] {
         ui.screen = scr;
@@ -101,5 +101,37 @@ fn main() {
         bgp.fill(Color::from_rgba8(70, 80, 100, 255));
         bgp.draw_pixmap(20, 20, pm.as_ref(), &resvg::tiny_skia::PixmapPaint::default(), resvg::tiny_skia::Transform::identity(), None);
         bgp.save_png(format!("{out}/ui_{name}.png")).unwrap();
+    }
+    // the error screens: the message decides the height of the window
+    for (name, msg) in [
+        ("error_nomodel", "No model is chosen: open Settings and pick one, or put a Qwen3.5 GGUF with its mmproj in the models folder of the Autumn Air folder."),
+        ("error_long", "/mnt/models/Some-Model-Q4.gguf cannot be used: the agent needs a Qwen3.5 family model with a vision projector (mmproj file) next to it, because it watches the screen as video. Put the matching mmproj file next to the model, or choose another model in Settings, then press Start again."),
+    ] {
+        ui.screen = Screen::Error(msg.into());
+        let mut pm = None;
+        for _ in 0..40 { let (p, _) = ui.render(1.0 / 30.0, &UiInput::default(), &info, &cfg, 1.0); pm = Some(p); }
+        let pm = pm.unwrap();
+        println!("{name}: window {}x{}", pm.width(), pm.height());
+        let mut bgp = Pixmap::new(pm.width() + 40, pm.height() + 40).unwrap();
+        bgp.fill(Color::from_rgba8(70, 80, 100, 255));
+        bgp.draw_pixmap(20, 20, pm.as_ref(), &resvg::tiny_skia::PixmapPaint::default(), resvg::tiny_skia::Transform::identity(), None);
+        bgp.save_png(format!("{out}/ui_{name}.png")).unwrap();
+    }
+    // settings with the backend in each state
+    use air_core::strata_setup::{Op, Snapshot, State};
+    let root = Some(std::path::PathBuf::from("/home/user/.config/autumn_air/strata-autumn-edition"));
+    for (name, snap) in [
+        ("none", Snapshot::default()),
+        ("installed", Snapshot { state: State::Installed, root: root.clone(), version: "ecc1fdc, 2026-12-18".into(), ..Default::default() }),
+        ("update", Snapshot { state: State::UpdateAvailable(3), root: root.clone(), version: "ecc1fdc, 2026-12-18".into(), ..Default::default() }),
+        ("working", Snapshot { state: State::Working(Op::Install), root: None, step: "3 of 4: compiling the engine".into(), progress: 0.42, secs: 187.0, detail: "[103/229] Building CUDA object engine/CMakeFiles/strata_kernels.dir/src/q36/attention.cu.o".into(), ..Default::default() }),
+        ("failed", Snapshot { state: State::Failed(Op::Install), root: None, detail: "install the CUDA toolkit (nvcc), a C++ compiler (g++) and press the button again".into(), ..Default::default() }),
+    ] {
+        ui.choices.strata = snap;
+        ui.screen = Screen::Settings;
+        ui.open_settings(&cfg);
+        let mut pm = None;
+        for _ in 0..10 { let (p, _) = ui.render(1.0 / 30.0, &UiInput::default(), &info, &cfg, 1.0); pm = Some(p); }
+        pm.unwrap().save_png(format!("{out}/ui_settings_{name}.png")).unwrap();
     }
 }
