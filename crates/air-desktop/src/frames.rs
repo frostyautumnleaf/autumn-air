@@ -1,0 +1,164 @@
+//! Raw screen pixels to what the model gets: a downscaled JPEG with sides that are multiples of 32.
+use air_core::feed::{Clock, Feed, Frame};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
+
+/// the newest full-size frame, kept for screenshots
+#[derive(Default)]
+pub struct RawFrame {
+    pub w: u32,
+    pub h: u32,
+    pub stride: u32,
+    /// bytes in memory order B, G, R, A (ARGB8888 / XRGB8888 little endian); `rgb_order` when they are R, G, B, A
+    pub data: Vec<u8>,
+    pub rgb_order: bool,
+    pub seq: u64,
+    /// when it was taken (the program's clock)
+    pub t: f64,
+}
+
+#[derive(Default)]
+pub struct CaptureShared {
+    pub latest: Mutex<RawFrame>,
+    pub error: Mutex<String>,
+    /// what the capture is waiting for (for example the user's answer to the screen sharing dialog)
+    pub note: Mutex<String>,
+    pub stop: AtomicBool,
+    pub frames: std::sync::atomic::AtomicU64,
+    /// when a frame was last turned into a JPEG for the model (the program's clock, as f64 bits)
+    pub last_encode: std::sync::atomic::AtomicU64,
+}
+
+pub struct CaptureHandle {
+    pub shared: Arc<CaptureShared>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CaptureHandle {
+    pub fn new(shared: Arc<CaptureShared>, thread: std::thread::JoinHandle<()>) -> CaptureHandle {
+        CaptureHandle { shared, thread: Some(thread) }
+    }
+    pub fn stop(&mut self) {
+        self.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+impl Drop for CaptureHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct EncodeCfg {
+    pub max_side: u32,
+    pub quality: u8,
+    /// the settings' video token budget (0 = automatic) and frame rate: they say how many frames can be used
+    pub token_budget: u32,
+    pub fps: u32,
+}
+
+/// The size the model sees for a screen. `max_side` 0 (or more than the screen has) is the screen's own size;
+/// a smaller one scales the screen down with both sides a multiple of 32.
+pub fn target_size(w: u32, h: u32, max_side: u32) -> (u32, u32) {
+    if max_side == 0 || max_side >= w.max(h) {
+        return (w, h);
+    }
+    let k = max_side as f32 / w.max(h) as f32;
+    let r = |v: f32| (((v * k) / 32.0).round() as u32).max(1) * 32;
+    (r(w as f32), r(h as f32))
+}
+
+pub fn encode(src: &[u8], w: u32, h: u32, stride: u32, rgb_order: bool, cfg: EncodeCfg) -> Option<(Vec<u8>, u32, u32)> {
+    let (tw, th) = target_size(w, h, cfg.max_side);
+    let mut rgb = vec![0u8; (tw * th * 3) as usize];
+    let (sx, sy) = (w as f32 / tw as f32, h as f32 / th as f32);
+    // a few evenly spread samples in each source block
+    let nx = (sx.ceil() as u32).clamp(1, 4);
+    let ny = (sy.ceil() as u32).clamp(1, 4);
+    let (ri, bi) = if rgb_order { (0, 2) } else { (2, 0) };
+    for y in 0..th {
+        for x in 0..tw {
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            for j in 0..ny {
+                let py = (((y as f32 + (j as f32 + 0.5) / ny as f32) * sy) as u32).min(h - 1);
+                for i in 0..nx {
+                    let px = (((x as f32 + (i as f32 + 0.5) / nx as f32) * sx) as u32).min(w - 1);
+                    let o = (py * stride + px * 4) as usize;
+                    r += src[o + ri] as u32;
+                    g += src[o + 1] as u32;
+                    b += src[o + bi] as u32;
+                }
+            }
+            let n = nx * ny;
+            let o = ((y * tw + x) * 3) as usize;
+            rgb[o] = (r / n) as u8;
+            rgb[o + 1] = (g / n) as u8;
+            rgb[o + 2] = (b / n) as u8;
+        }
+    }
+    let mut out = Vec::with_capacity(32 * 1024);
+    let enc = jpeg_encoder::Encoder::new(&mut out, cfg.quality);
+    enc.encode(&rgb, tw as u16, th as u16, jpeg_encoder::ColorType::Rgb).ok()?;
+    Some((out, tw, th))
+}
+
+/// Store one captured frame: the full-size copy for screenshots and the model's JPEG in the feed.
+pub fn publish(shared: &CaptureShared, feed: &Feed, clock: &Clock, src: &[u8], w: u32, h: u32, stride: u32, rgb_order: bool, cfg: EncodeCfg) {
+    let t = clock.now();
+    // the full-size copy is only for screenshots: a few a second are plenty
+    let keep = {
+        let l = shared.latest.lock().unwrap();
+        l.seq == 0 || t - l.t > 0.15 || l.w != w || l.h != h
+    };
+    if keep {
+        let mut l = shared.latest.lock().unwrap();
+        l.t = t;
+        l.w = w;
+        l.h = h;
+        l.stride = stride;
+        l.rgb_order = rgb_order;
+        l.data.clear();
+        l.data.extend_from_slice(&src[..(stride * h) as usize]);
+        l.seq += 1;
+    }
+    // A step can take at most `video_budget` tokens of frames, however many arrive; at a big screen size that is
+    // a dozen frames every few seconds. Turning every one of 24 frames a second into a JPEG would cost a
+    // core for pictures nobody reads, so only as many are made as a step can use.
+    let (tw0, th0) = target_size(w, h, cfg.max_side);
+    let usable = air_core::agent::video_budget(cfg.token_budget, tw0, th0) / air_core::agent::group_tokens(tw0, th0).max(1) * 2;
+    let want_fps = (usable as f32 / 2.0).clamp(4.0, cfg.fps.max(1) as f32);
+    let last = f64::from_bits(shared.last_encode.load(std::sync::atomic::Ordering::Relaxed));
+    if t - last < 0.9 / want_fps as f64 {
+        return;
+    }
+    shared.last_encode.store(t.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    if let Some((jpeg, tw, th)) = encode(src, w, h, stride, rgb_order, cfg) {
+        feed.push(Frame { t, w: tw, h: th, jpeg });
+        shared.frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Save a rectangle (pixels of the full-size frame) as a PNG.
+pub fn save_crop(raw: &RawFrame, x: u32, y: u32, w: u32, h: u32, path: &std::path::Path) -> Result<(), String> {
+    if raw.w == 0 || raw.data.is_empty() {
+        return Err("no screen picture has been captured yet".into());
+    }
+    let (x, y) = (x.min(raw.w - 1), y.min(raw.h - 1));
+    let (w, h) = (w.min(raw.w - x).max(1), h.min(raw.h - y).max(1));
+    let mut pm = resvg::tiny_skia::Pixmap::new(w, h).ok_or("empty rectangle")?;
+    let (ri, bi) = if raw.rgb_order { (0, 2) } else { (2, 0) };
+    for row in 0..h {
+        for col in 0..w {
+            let o = ((y + row) * raw.stride + (x + col) * 4) as usize;
+            let d = ((row * w + col) * 4) as usize;
+            let dst = pm.data_mut();
+            dst[d] = raw.data[o + ri];
+            dst[d + 1] = raw.data[o + 1];
+            dst[d + 2] = raw.data[o + bi];
+            dst[d + 3] = 255;
+        }
+    }
+    pm.save_png(path).map_err(|e| e.to_string())
+}

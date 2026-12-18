@@ -1,0 +1,11 @@
+//! Autumn Air core: everything that is not pixels or a window.
+pub mod agent;
+pub mod config;
+pub mod director;
+pub mod feed;
+pub mod gguf;
+pub mod history;
+pub mod paths;
+pub mod strata;
+pub mod tools;
+pub mod world;

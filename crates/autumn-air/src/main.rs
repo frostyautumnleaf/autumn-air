@@ -1,0 +1,129 @@
+//! Autumn Air: an AI companion that watches the desktop as live video, listens, and acts with its own cursor.
+mod app;
+mod desk;
+mod launch;
+
+use air_core::config::Config;
+use air_core::paths::Paths;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+#[derive(Default, Clone)]
+pub struct Opts {
+    /// start the backend at once instead of waiting for the Start button
+    pub auto_start: bool,
+    pub model: Option<PathBuf>,
+    pub monitor: Option<String>,
+    pub no_speech: bool,
+    pub no_input: bool,
+    /// a WAV file played as if it were the microphone (testing)
+    pub wav: Option<PathBuf>,
+    /// the URL of a Strata server that is already running (testing)
+    pub backend: Option<String>,
+}
+
+const HELP: &str = "Autumn Air - an AI companion for the desktop
+
+usage: autumn-air [options]
+
+  --auto-start         start the inference backend right away
+  --model FILE         use this GGUF model this time
+  --monitor NAME       work on this monitor (e.g. DP-1)
+  --no-speech          do not listen to the microphone
+  --no-input           the agent may draw and write, but never click or type
+  --home DIR           use DIR as the Autumn Air folder (default: the config folder of the system, in autumn_air)
+  --backend URL        use a Strata server that is already running instead of starting one
+  --speech-wav FILE    play a WAV file as the microphone (testing)
+  --version, --help
+
+Everything Autumn Air keeps (settings, models, speech models, screenshots, logs, history) is in its
+folder, so deleting the program loses nothing.";
+
+static SIGNALLED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    SIGNALLED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+struct Tee(Option<std::fs::File>);
+impl std::io::Write for Tee {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let _ = std::io::stderr().write_all(b);
+        if let Some(f) = self.0.as_mut() {
+            let _ = f.write_all(b);
+        }
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn parse() -> Result<Opts, String> {
+    let mut o = Opts::default();
+    let mut a = std::env::args().skip(1);
+    while let Some(x) = a.next() {
+        let mut val = |n: &str| a.next().ok_or(format!("{n} needs a value"));
+        match x.as_str() {
+            "--auto-start" => o.auto_start = true,
+            "--no-speech" => o.no_speech = true,
+            "--no-input" => o.no_input = true,
+            "--model" => o.model = Some(val("--model")?.into()),
+            "--monitor" => o.monitor = Some(val("--monitor")?),
+            "--speech-wav" => o.wav = Some(val("--speech-wav")?.into()),
+            "--backend" => o.backend = Some(val("--backend")?.trim_end_matches('/').to_string()),
+            "--home" => unsafe { std::env::set_var("AUTUMN_AIR_HOME", val("--home")?) },
+            "--version" => {
+                println!("autumn-air {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            "--help" | "-h" => {
+                println!("{HELP}");
+                std::process::exit(0);
+            }
+            other => return Err(format!("unknown option {other}; see --help")),
+        }
+    }
+    Ok(o)
+}
+
+fn main() {
+    let opts = match parse() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("autumn-air: {e}");
+            std::process::exit(2);
+        }
+    };
+    let paths = Paths::discover();
+    if let Err(e) = paths.ensure() {
+        eprintln!("autumn-air: cannot create {}: {e}", paths.root.display());
+        std::process::exit(1);
+    }
+    let log_file = std::fs::OpenOptions::new().create(true).append(true).open(paths.logs().join("autumn-air.log")).ok();
+    env_logger::Builder::new().filter_level(log::LevelFilter::Info).parse_default_env().target(env_logger::Target::Pipe(Box::new(Tee(log_file)))).format_timestamp_millis().init();
+    unsafe {
+        for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            libc::signal(s, on_signal as *const () as usize);
+        }
+    }
+    let cfg = Config::load(&paths);
+    log::info!("Autumn Air {} in {}", env!("CARGO_PKG_VERSION"), paths.root.display());
+    if let Err(e) = run(opts, paths, cfg) {
+        eprintln!("autumn-air: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run(opts: Opts, paths: Paths, cfg: Config) -> Result<(), String> {
+    let monitor = cfg.monitor.clone();
+    let monitor = opts.monitor.clone().unwrap_or(monitor);
+    let front = app::App::new(paths, cfg, opts, &SIGNALLED)?;
+    air_desktop::wayland::host::run(Box::new(front), &monitor)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run(_: Opts, _: Paths, _: Config) -> Result<(), String> {
+    Err("this build has the Wayland overlay only; the Windows and macOS overlays are not wired into the program yet".into())
+}

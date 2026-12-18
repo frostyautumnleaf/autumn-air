@@ -1,0 +1,150 @@
+//! Settings: one TOML file in the config folder, every key optional.
+use crate::paths::Paths;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// companion shown on screen: "mistral" or "drift"
+    pub companion: String,
+    /// the agent's own cursor: "leaflet" (a leaf) or "pumpkin" (a plain arrow)
+    pub cursor: String,
+    /// output the agent works on (its name, e.g. "DP-1"); empty = the first one
+    pub monitor: String,
+    pub model: ModelCfg,
+    pub video: VideoCfg,
+    pub strata: StrataCfg,
+    pub speech: SpeechCfg,
+    pub agent: AgentCfg,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelCfg {
+    /// the GGUF the agent runs on
+    pub path: Option<PathBuf>,
+    /// folders searched for models (besides `<config>/models`)
+    pub dirs: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoCfg {
+    /// frames a second the model is fed
+    pub fps: u32,
+    /// longest side of a frame the model sees, in pixels; 0 = the screen's own size (the default)
+    pub max_side: u32,
+    /// the most video tokens one step may spend; more frames than that are thinned out. 0 = automatic: six frame
+    /// groups of the current size (at least 3200 tokens)
+    pub token_budget: u32,
+    pub jpeg_quality: u8,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StrataCfg {
+    /// a strata-autumn-edition checkout or install (the folder with `terminal/bin/strata`)
+    pub root: Option<PathBuf>,
+    /// the engine binary (`build/strata` in the checkout); empty = look for it
+    pub engine: Option<PathBuf>,
+    /// the picture/video reader (`build-vision/bin/strata-vision`); empty = look for it
+    pub vision: Option<PathBuf>,
+    /// Python of Strata's terminal (needs its own packages); empty = look for it
+    pub python: Option<PathBuf>,
+    pub port: u16,
+    /// tokens of context the engine keeps; the agent trims its own history to fit
+    pub context: u32,
+    /// KV cache type: fp8 (default), fp16, fp4
+    pub kv: String,
+    pub gpu: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpeechCfg {
+    pub enabled: bool,
+    /// a ggml Whisper model from whisper.cpp's list, e.g. "base.en", "tiny.en", "small.en"
+    pub model: String,
+    /// input device name; empty = the default microphone
+    pub microphone: String,
+    pub threads: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentCfg {
+    /// how many of the user's latest requests (text or speech) stay in the context with their answers
+    pub history_requests: usize,
+    pub max_tokens: u32,
+    pub temperature: f32,
+    /// false: the agent only draws and writes; clicks and typing are shown but never sent to the desktop
+    pub allow_input: bool,
+    /// characters a second when the agent writes on the screen
+    pub text_cps: f32,
+    /// characters a second when it types into an app
+    pub type_cps: f32,
+    pub thinking: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            companion: "mistral".into(),
+            cursor: "leaflet".into(),
+            monitor: String::new(),
+            model: ModelCfg::default(),
+            video: VideoCfg::default(),
+            strata: StrataCfg::default(),
+            speech: SpeechCfg::default(),
+            agent: AgentCfg::default(),
+        }
+    }
+}
+impl Default for ModelCfg {
+    fn default() -> Self {
+        ModelCfg { path: None, dirs: vec![] }
+    }
+}
+impl Default for VideoCfg {
+    fn default() -> Self {
+        VideoCfg { fps: 24, max_side: 0, token_budget: 0, jpeg_quality: 70 }
+    }
+}
+impl Default for StrataCfg {
+    fn default() -> Self {
+        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: 0 }
+    }
+}
+impl Default for SpeechCfg {
+    fn default() -> Self {
+        SpeechCfg { enabled: true, model: "base.en".into(), microphone: String::new(), threads: 4 }
+    }
+}
+impl Default for AgentCfg {
+    fn default() -> Self {
+        AgentCfg { history_requests: 100, max_tokens: 640, temperature: 0.3, allow_input: true, text_cps: 38.0, type_cps: 28.0, thinking: false }
+    }
+}
+
+impl Config {
+    pub fn load(paths: &Paths) -> Config {
+        match std::fs::read_to_string(paths.config_file()) {
+            Ok(s) => match toml::from_str(&s) {
+                Ok(c) => c,
+                Err(e) => {
+                    log::warn!("config.toml is not valid, using the defaults: {e}");
+                    Config::default()
+                }
+            },
+            Err(_) => Config::default(),
+        }
+    }
+    pub fn save(&self, paths: &Paths) -> Result<(), String> {
+        paths.ensure().map_err(|e| e.to_string())?;
+        let s = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let tmp = paths.config_file().with_extension("toml.tmp");
+        std::fs::write(&tmp, s).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, paths.config_file()).map_err(|e| e.to_string())
+    }
+}

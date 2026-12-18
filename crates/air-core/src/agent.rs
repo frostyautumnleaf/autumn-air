@@ -1,0 +1,460 @@
+//! The agent loop.
+//!
+//! Each step: take the screen frames of the time since the last step (thinned to a token budget), what
+//! the user said or typed, and the list of what the agent has on the screen; send them to the model as
+//! the last message of a chat whose earlier part is the system prompt and the history (the latest user
+//! requests and the agent's answers, no video); read the tool calls; play them on the stage in order.
+//! The last message is thrown away after the answer, and the backend's cache is told where it starts
+//! (`strata_anchors`), so a step costs only the new text and the new frames, however long it runs.
+use crate::config::Config;
+use crate::feed::{Clock, Feed, Frame, Inbox, Source, UserEvent};
+use crate::history::{Call, History, Request, Turn};
+use crate::paths::Paths;
+use crate::strata::{ChatError, Client};
+use crate::tools::{self, Op, Step};
+use crate::world::{P, World};
+use base64::Engine as _;
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// how long after the user's last request the agent may click and type on its own
+pub const AUTONOMY_SECS: u64 = 600;
+
+pub enum Cmd {
+    Batch(u64, Vec<Step>),
+    SkipWait,
+    Cancel,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AgentState {
+    Idle = 0,
+    Listening = 1,
+    Thinking = 2,
+    Acting = 3,
+}
+
+#[derive(Default)]
+pub struct Status {
+    state: AtomicU8,
+    pub step_ms: AtomicU32,
+    pub prompt_tokens: AtomicU32,
+    pub reused_tokens: AtomicU32,
+    pub steps: AtomicU64,
+    pub error: Mutex<String>,
+    pub requests: AtomicU32,
+}
+
+impl Status {
+    pub fn set(&self, s: AgentState) {
+        self.state.store(s as u8, Ordering::Relaxed);
+    }
+    pub fn get(&self) -> AgentState {
+        match self.state.load(Ordering::Relaxed) {
+            1 => AgentState::Listening,
+            2 => AgentState::Thinking,
+            3 => AgentState::Acting,
+            _ => AgentState::Idle,
+        }
+    }
+    pub fn set_error(&self, e: &str) {
+        *self.error.lock().unwrap() = e.to_string();
+    }
+}
+
+pub struct Env {
+    pub cfg: Config,
+    pub paths: Paths,
+    pub clock: Clock,
+    pub feed: Arc<Feed>,
+    pub inbox: Arc<Inbox>,
+    pub world: Arc<Mutex<World>>,
+    pub status: Arc<Status>,
+    pub stop: Arc<AtomicBool>,
+    /// the user paused the agent: nothing is sent to the model, the video is skipped
+    pub paused: Arc<AtomicBool>,
+    /// the agent's cursor in 0..1000 units, kept up to date by the stage
+    pub cursor: Arc<Mutex<P>>,
+}
+
+/// to and from the stage (the main thread)
+pub struct Link {
+    pub to_stage: Sender<Cmd>,
+    pub wake: Arc<dyn Fn() + Send + Sync>,
+    pub done: Receiver<(u64, Vec<String>)>,
+}
+
+impl Link {
+    fn send(&self, c: Cmd) {
+        let _ = self.to_stage.send(c);
+        (self.wake)();
+    }
+}
+
+pub fn system_prompt() -> String {
+    "You are Autumn, a small autumn spirit that lives on the user's desktop and helps them. You have no body: you see the user's screen as a live video, you hear what they say (it reaches you as text) and you act only by calling tools. The cursor you move is your own; it is not the user's mouse.\n\
+\n\
+How a step works\n\
+- Every step you get a piece of the live screen video (timestamped frames, about 24 a second), then anything the user said or typed, then the list of what you have put on the screen.\n\
+- Coordinates are 0 to 1000 across the width and 0 to 1000 down the height of the screen: (0,0) is the top-left corner, (1000,1000) the bottom-right.\n\
+- Only act for the user. Never click, drag or type unless the user has asked you to do something (by voice or text); without a request you may only wait, write, draw or take a screenshot. Speech that is not meant for you (the user talking to someone else, reading aloud, a video playing) is not a request: ignore it and wait.
+- Answer every step with tool calls only, never with plain text. When there is nothing to do, call wait. Do not invent tasks: if the user asked for nothing and nothing needs you, wait 1500 to 4000 milliseconds.\n\
+- Several tool calls in one answer run one after the other. Put them all in the same answer (do not squeeze two actions into one call), and use delay_ms on a call to pause before it, for example to let a page load.\n\
+- Look at the video to see what your last actions did before you do more. Do not repeat an action that already worked.\n\
+\n\
+Talking to the user\n\
+- Talk by writing on the screen with text_write, in plain words without emoji. Keep one text box (named \"main\") for what you say, and write into it again to replace the words. Keep the words short. Your companion's icon sits at the top middle of the screen (about x 430 to 570, y 0 to 250): never write over it. Put your words just below it (around x 300 to 700, y 280 to 380) or in a quiet corner, where they do not cover what the user is working on.\n\
+- A box you made only for a moment (a question, a notice) must be removed with text_clear when it is no longer needed.\n\
+- When the user is speaking, wait until they have finished.\n\
+\n\
+Acting on the desktop\n\
+- click, click_hold, drag and type_text act on the real desktop. Click a text field before you type into it. Never delete, buy, send, close or change anything the user did not ask for; when unsure, ask in a text box first.\n\
+- Use draw to point at things (circle, underline, arrow) and remove the drawing afterwards with draw_clear. Give every drawing a name.\n\
+- screenshot saves a picture of a rectangle of the screen for the user.".to_string()
+}
+
+fn clock_time() -> String {
+    chrono::Local::now().format("%H:%M:%S").to_string()
+}
+
+/// the text of the last message of a step (the video part goes with it)
+pub fn compose_tail(now: f64, t0: f64, t1: f64, n_frames: usize, events: &[UserEvent], speaking_since: Option<f64>, transcribing: bool, cursor: P, world: &World) -> String {
+    use std::fmt::Write;
+    let mut s = String::new();
+    let _ = writeln!(s, "[time {} | session {:.1}s | video {:.1}s to {:.1}s, {} frames]", clock_time(), now, t0, t1, n_frames);
+    for e in events {
+        match e.source {
+            Source::Voice => {
+                let _ = writeln!(s, "The user said (voice, {:.1}s to {:.1}s): {}", e.t0, e.t1, e.text);
+            }
+            Source::Text => {
+                let _ = writeln!(s, "The user typed (at {:.1}s): {}", e.t0, e.text);
+            }
+        }
+    }
+    if let Some(t) = speaking_since {
+        let _ = writeln!(s, "The user is speaking right now (since {:.1}s) and has not finished: wait for them.", t);
+    }
+    if speaking_since.is_none() && transcribing {
+        let _ = writeln!(s, "The user has just spoken: the words are being turned into text and arrive in a moment.");
+    }
+    let _ = writeln!(s, "Your cursor is at ({:.0},{:.0}).", cursor.0, cursor.1);
+    let _ = writeln!(s, "What you have on the screen:\n{}", world.summary());
+    s
+}
+
+/// Frames for one step: at most what fits the token budget, always an even number (the model reads
+/// them in pairs), thinned evenly and keeping the newest one.
+/// video tokens of one group of two frames of this size (32-pixel cells)
+pub fn group_tokens(w: u32, h: u32) -> u32 {
+    (w.div_ceil(32).max(1)) * (h.div_ceil(32).max(1))
+}
+
+/// what one step may spend on video: the setting, or (0) six groups of the current size and at least 3200 tokens
+pub fn video_budget(setting: u32, w: u32, h: u32) -> u32 {
+    if setting > 0 { setting } else { (group_tokens(w, h) * 6).max(3200) }
+}
+
+pub fn pick_frames(all: Vec<Arc<Frame>>, token_budget: u32) -> Vec<Arc<Frame>> {
+    if all.is_empty() {
+        return all;
+    }
+    let per_group = group_tokens(all[0].w, all[0].h);
+    let max_groups = (video_budget(token_budget, all[0].w, all[0].h) / per_group.max(1)).clamp(1, 96) as usize;
+    let max_frames = max_groups * 2;
+    let mut out: Vec<Arc<Frame>> = if all.len() > max_frames {
+        let n = max_frames;
+        (0..n).map(|i| all[(i * (all.len() - 1)) / (n - 1).max(1)].clone()).collect()
+    } else {
+        all
+    };
+    if out.len() % 2 == 1 {
+        out.push(out.last().unwrap().clone());
+    }
+    out
+}
+
+fn video_part(frames: &[Arc<Frame>]) -> Value {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let fr: Vec<Value> = frames.iter().map(|f| json!({"t": (f.t * 1000.0).round() / 1000.0, "jpeg": b64.encode(&f.jpeg)})).collect();
+    json!({"type": "video_frames", "frames": fr})
+}
+
+fn to_requests(events: &[UserEvent]) -> Vec<Request> {
+    events.iter().map(|e| Request { source: e.source, at: clock_time(), text: e.text.clone() }).collect()
+}
+
+struct Answer {
+    calls: Vec<(String, String)>,
+    prompt_tokens: u32,
+    cached_tokens: u32,
+    text: String,
+}
+
+fn parse_answer(v: &Value) -> Answer {
+    let m = &v["choices"][0]["message"];
+    let mut calls = vec![];
+    if let Some(arr) = m["tool_calls"].as_array() {
+        for c in arr {
+            let name = c["function"]["name"].as_str().unwrap_or("").to_string();
+            let args = match &c["function"]["arguments"] {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            calls.push((name, args));
+        }
+    }
+    Answer {
+        calls,
+        prompt_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32,
+        cached_tokens: v["timings"]["cache_n"].as_u64().or(v["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64()).unwrap_or(0) as u32,
+        text: m["content"].as_str().unwrap_or("").to_string(),
+    }
+}
+
+/// waits of the agent itself (nothing to show on the stage): sleeps until over or the user does something
+fn idle_for(env: &Env, ms: u64) {
+    let gen0 = env.inbox.generation();
+    let end = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < end && !env.stop.load(Ordering::Relaxed) {
+        let left = end.saturating_duration_since(Instant::now()).min(Duration::from_millis(100));
+        if env.inbox.wait_change(gen0, left) {
+            break;
+        }
+    }
+}
+
+pub fn run(env: Env, link: Link, client: Client, model: String) {
+    let system = system_prompt();
+    let tools = tools::schemas();
+    let ctx = env.cfg.strata.context as usize;
+    let mut history = History::load(&env.paths.history_file(), env.cfg.agent.history_requests, ctx / 2);
+    let mut last_end = env.clock.now() - 0.4;
+    let mut pending: Vec<UserEvent> = vec![];
+    let mut batch_id = 0u64;
+    let mut failures = 0u32;
+    // the desktop is only touched for a user who asked for something not long ago
+    let mut last_request: Option<Instant> = None;
+    log::info!("agent loop started with {} earlier requests", history.request_count());
+
+    while !env.stop.load(Ordering::Relaxed) {
+        if env.paused.load(Ordering::Relaxed) {
+            env.status.set(AgentState::Idle);
+            last_end = env.clock.now();
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        pending.extend(env.inbox.take());
+        let gen0 = env.inbox.generation();
+        let speaking = env.inbox.speaking_since();
+        let frames = pick_frames(env.feed.since(last_end.max(env.clock.now() - 8.0)), env.cfg.video.token_budget);
+        if let Some(f) = frames.first() {
+            // the history gets what the context has left after the video, the system prompt and the tools
+            let video = video_budget(env.cfg.video.token_budget, f.w, f.h) as usize;
+            history.max_tokens = ctx.saturating_sub(video + 4500).clamp(2000, ctx / 2);
+        }
+        if frames.is_empty() && pending.is_empty() {
+            env.status.set(AgentState::Idle);
+            env.inbox.wait_change(gen0, Duration::from_millis(60));
+            continue;
+        }
+        // the user is in the middle of a sentence: let them finish unless something is already waiting for an answer
+        if (speaking.is_some() || env.inbox.is_transcribing()) && pending.is_empty() {
+            env.status.set(AgentState::Listening);
+            env.inbox.wait_change(gen0, Duration::from_millis(120));
+            continue;
+        }
+        env.status.set(AgentState::Thinking);
+        let (t0, t1) = (frames.first().map(|f| f.t).unwrap_or(env.clock.now()), frames.last().map(|f| f.t).unwrap_or(env.clock.now()));
+        let cursor = *env.cursor.lock().unwrap();
+        let tail_text = {
+            let w = env.world.lock().unwrap();
+            compose_tail(env.clock.now(), t0, t1, frames.len(), &pending, speaking, env.inbox.is_transcribing(), cursor, &w)
+        };
+        let mut content = vec![json!({"type": "text", "text": tail_text})];
+        if !frames.is_empty() {
+            content.push(video_part(&frames));
+        }
+        let build = |h: &History| -> Value {
+            let mut messages = vec![json!({"role": "system", "content": system})];
+            messages.extend(h.messages());
+            messages.push(json!({"role": "user", "content": content}));
+            json!({
+                "model": model, "messages": messages, "tools": tools,
+                "max_tokens": env.cfg.agent.max_tokens, "temperature": env.cfg.agent.temperature, "top_p": 0.8, "top_k": 20,
+                "chat_template_kwargs": {"enable_thinking": env.cfg.agent.thinking},
+                "strata_anchors": ["system", "last_message"],
+            })
+        };
+        let started = Instant::now();
+        let reply = loop {
+            match client.chat(&build(&history)) {
+                Ok(v) => break Some(v),
+                Err(ChatError::Server(code, msg)) if (code == 400 || code == 413) && history.exchanges.len() > 1 && (msg.contains("context") || msg.contains("too long") || msg.contains("exceed")) => {
+                    log::warn!("the prompt does not fit the context: dropping the oldest requests");
+                    history.drop_oldest((history.exchanges.len() / 4).max(1));
+                }
+                Err(e) => {
+                    failures += 1;
+                    let msg = format!("{e:?}");
+                    log::warn!("the backend did not answer: {msg}");
+                    env.status.set_error(&msg);
+                    break None;
+                }
+            }
+        };
+        let Some(reply) = reply else {
+            env.status.set(AgentState::Idle);
+            idle_for(&env, (500 * failures.min(8) as u64).max(800));
+            continue;
+        };
+        failures = 0;
+        env.status.set_error("");
+        let ans = parse_answer(&reply);
+        env.status.step_ms.store(started.elapsed().as_millis() as u32, Ordering::Relaxed);
+        env.status.prompt_tokens.store(ans.prompt_tokens, Ordering::Relaxed);
+        env.status.reused_tokens.store(ans.cached_tokens, Ordering::Relaxed);
+        env.status.steps.fetch_add(1, Ordering::Relaxed);
+        last_end = t1.max(last_end);
+        log::info!("answer in {} ms: {} prompt tokens ({} reused), {} frames, {} requests kept", started.elapsed().as_millis(), ans.prompt_tokens, ans.cached_tokens, frames.len(), history.request_count());
+        let events = std::mem::take(&mut pending);
+        if !events.is_empty() {
+            last_request = Some(Instant::now());
+        }
+        let may_act = last_request.is_some_and(|t| t.elapsed() < Duration::from_secs(AUTONOMY_SECS));
+        env.status.requests.store(history.request_count() as u32 + events.len() as u32, Ordering::Relaxed);
+
+        // the calls: the ones that parse become steps, the others get their error as the result
+        let mut calls: Vec<Call> = vec![];
+        let mut results: Vec<Option<String>> = vec![];
+        let mut steps: Vec<Step> = vec![];
+        let mut step_of_call: Vec<Option<usize>> = vec![];
+        for (name, args) in ans.calls.iter().take(tools::MAX_STEPS) {
+            let parsed = serde_json::from_str::<Value>(args).map_err(|e| format!("the arguments are not valid JSON: {e}")).and_then(|v| tools::parse_call(name, &v));
+            calls.push(Call { name: name.clone(), args: args.clone() });
+            let parsed = match parsed {
+                Ok(s) if s.op.is_input() && !may_act => Err("the user has not asked you to do anything, so do not click, drag or type; use text_write to ask what they want".to_string()),
+                other => other,
+            };
+            match parsed {
+                Ok(s) => {
+                    step_of_call.push(Some(steps.len()));
+                    steps.push(s);
+                    results.push(None);
+                }
+                Err(e) => {
+                    step_of_call.push(None);
+                    results.push(Some(format!("error: {e}")));
+                }
+            }
+        }
+        if calls.is_empty() {
+            if !ans.text.trim().is_empty() {
+                log::info!("the model answered with text instead of a tool call: {}", ans.text.trim());
+            }
+            // no tool call at all counts as a short wait, so a chatty model does not spin
+            calls.push(Call { name: "wait".into(), args: "{\"ms\":800}".into() });
+            step_of_call.push(Some(0));
+            steps.push(tools::parse_call("wait", &json!({"ms": 800})).unwrap());
+            results.push(None);
+        }
+
+        let only_waits = steps.iter().all(|s| s.op.is_wait());
+        let mut stage_results: Vec<String> = vec![];
+        if only_waits {
+            let total: u64 = steps.iter().map(|s| s.delay_ms as u64 + if let Op::Wait { ms } = s.op { ms as u64 } else { 0 }).sum();
+            env.status.set(AgentState::Idle);
+            let spent = started.elapsed().as_millis() as u64;
+            idle_for(&env, total.saturating_sub(spent / 2).min(120_000));
+            stage_results = steps.iter().map(|_| "ok".to_string()).collect();
+        } else {
+            batch_id += 1;
+            env.status.set(AgentState::Acting);
+            link.send(Cmd::Batch(batch_id, steps.clone()));
+            let mut skipped = false;
+            loop {
+                match link.done.recv_timeout(Duration::from_millis(60)) {
+                    Ok((id, r)) if id == batch_id => {
+                        stage_results = r;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(RecvTimeoutError::Timeout) => {
+                        if env.stop.load(Ordering::Relaxed) {
+                            // the stage may already be shutting down and will not answer
+                            link.send(Cmd::Cancel);
+                            break;
+                        }
+                        if !skipped && env.inbox.has_events() {
+                            skipped = true;
+                            link.send(Cmd::SkipWait);
+                        }
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        }
+        let final_results: Vec<String> = results
+            .into_iter()
+            .zip(step_of_call.iter())
+            .map(|(r, s)| r.unwrap_or_else(|| s.and_then(|i| stage_results.get(i).cloned()).unwrap_or_else(|| "ok".into())))
+            .collect();
+
+        for (c, r) in calls.iter().zip(final_results.iter()) {
+            let a: String = c.args.chars().take(110).collect();
+            log::info!("step {}: {}({}) -> {}", env.status.steps.load(Ordering::Relaxed), c.name, a, r.chars().take(90).collect::<String>());
+        }
+        // only what mattered is kept: an answer that did something, or any answer to a request
+        let requests = to_requests(&events);
+        if !only_waits || !requests.is_empty() {
+            history.record(requests, Turn { at: clock_time(), calls, results: final_results });
+            history.save(&env.paths.history_file());
+        }
+    }
+    history.save(&env.paths.history_file());
+    log::info!("agent loop ended");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(t: f64) -> Arc<Frame> {
+        Arc::new(Frame { t, w: 512, h: 288, jpeg: vec![0xff, 0xd8, 0xff, 0xd9] })
+    }
+
+    #[test]
+    fn frames_are_thinned_to_the_budget_and_even() {
+        let all: Vec<_> = (0..100).map(|i| frame(i as f64 / 24.0)).collect();
+        let p = pick_frames(all, 144 * 5); // 144 tokens a group, 5 groups
+        assert_eq!(p.len(), 10);
+        assert!(p.first().unwrap().t < 0.01);
+        assert!((p.last().unwrap().t - 99.0 / 24.0).abs() < 1e-6);
+        let one = pick_frames(vec![frame(1.0)], 3200);
+        assert_eq!(one.len(), 2);
+    }
+
+    #[test]
+    fn tail_lists_requests_and_the_screen() {
+        let mut w = World::default();
+        w.texts.insert("main".into(), crate::world::TextBox { name: "main".into(), pos: (10.0, 20.0), text: "hi".into(), shown: 2, color: crate::world::Rgba::PARCHMENT, size: 26.0, thickness: 1, wrap: 400.0, rev: 0 });
+        let ev = vec![UserEvent { source: Source::Voice, t0: 1.0, t1: 2.5, text: "open the browser".into() }];
+        let t = compose_tail(3.0, 2.0, 3.0, 24, &ev, Some(2.9), false, (500.0, 500.0), &w);
+        assert!(t.contains("The user said (voice, 1.0s to 2.5s): open the browser"));
+        assert!(t.contains("speaking right now"));
+        assert!(t.contains("text box \"main\" at (10,20)"));
+    }
+
+    #[test]
+    fn answer_parsing_reads_tool_calls() {
+        let v = json!({"choices": [{"message": {"content": null, "tool_calls": [
+            {"id": "a", "type": "function", "function": {"name": "wait", "arguments": "{\"ms\":500}"}}]}}],
+            "usage": {"prompt_tokens": 900}, "timings": {"cache_n": 600}});
+        let a = parse_answer(&v);
+        assert_eq!(a.calls, vec![("wait".to_string(), "{\"ms\":500}".to_string())]);
+        assert_eq!((a.prompt_tokens, a.cached_tokens), (900, 600));
+    }
+}

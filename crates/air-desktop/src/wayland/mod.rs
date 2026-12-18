@@ -1,0 +1,30 @@
+pub mod caps;
+pub mod capture;
+pub mod host;
+pub mod inject;
+pub mod input;
+pub mod overlay;
+pub mod probe;
+#[cfg(feature = "portal")]
+pub mod portal;
+
+use crate::frames::{CaptureHandle, EncodeCfg};
+use air_core::feed::{Clock, Feed};
+use std::sync::Arc;
+
+/// Watch the screen the way this desktop allows: wlr-screencopy (sway, Hyprland, ...) or else the
+/// screen sharing portal with PipeWire (KDE Plasma, GNOME).
+pub fn start_capture(monitor: &str, fps: u32, cfg: EncodeCfg, clock: Clock, feed: Arc<Feed>, token_file: std::path::PathBuf) -> Result<CaptureHandle, String> {
+    if capture::available() {
+        return Ok(capture::start(monitor.to_string(), fps, cfg, clock, feed));
+    }
+    #[cfg(feature = "portal")]
+    {
+        return Ok(portal::start(fps, cfg, clock, feed, token_file));
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = token_file;
+        Err("this desktop gives no direct screen capture and Autumn Air was built without the screen sharing portal (feature \"portal\")".into())
+    }
+}

@@ -1,0 +1,858 @@
+//! The director plays the agent's calls on the stage.
+//!
+//! It owns the agent's cursor (its tweened position, trail, press and ripples), runs the steps of a
+//! batch strictly in order (each after its own delay), changes the `World` as the pen and the quill
+//! go, and passes the real input (click, drag, typing, screenshot) to the `Host`, the platform.
+//! It knows nothing about pixels or windows: the stage draws what it leaves behind, so all of it
+//! can be tested without a display.
+use crate::tools::{Button, Op, Step};
+use crate::world::{P, Rgba, Stroke, TextBox, World};
+use std::collections::VecDeque;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Geometry {
+    /// where the monitor's top-left corner is on the desktop (logical pixels)
+    pub origin: P,
+    pub size: P,
+}
+
+impl Geometry {
+    pub fn px(&self, u: P) -> P {
+        (u.0 / 1000.0 * self.size.0, u.1 / 1000.0 * self.size.1)
+    }
+    pub fn unit(&self, local: P) -> P {
+        (local.0 / self.size.0 * 1000.0, local.1 / self.size.1 * 1000.0)
+    }
+    pub fn global(&self, local: P) -> P {
+        (self.origin.0 + local.0, self.origin.1 + local.1)
+    }
+    /// sizes in the tools are pixels on a 1080-pixel-high screen
+    pub fn scale(&self) -> f32 {
+        (self.size.1 / 1080.0).max(0.25)
+    }
+}
+
+/// How the platform acts on the desktop. Positions are desktop pixels.
+pub trait Host {
+    fn input_allowed(&self) -> bool {
+        true
+    }
+    /// false: the right button cannot be pressed (touch input); the director holds the left one for long
+    fn right_button_native(&self) -> bool {
+        true
+    }
+    fn pointer_down(&mut self, p: P, b: Button);
+    fn pointer_move(&mut self, p: P);
+    fn pointer_up(&mut self, p: P, b: Button);
+    fn type_text(&mut self, s: &str) -> Result<(), String>;
+    fn press_enter(&mut self) -> Result<(), String>;
+    /// save `rect` (x, y, w, h in desktop pixels) as a picture; the path of the file
+    fn screenshot(&mut self, rect: (f32, f32, f32, f32), stem: &str) -> Result<String, String>;
+    /// hide (true) or show (false) everything Autumn Air draws on the desktop; used around a screenshot
+    fn clean_view(&mut self, _hidden: bool) {}
+}
+
+/// Where the next character of a text box goes, in pixels from the box's top-left corner.
+pub trait TextMetrics {
+    fn caret(&self, t: &TextBox, shown: usize, geo: &Geometry) -> P;
+}
+
+/// Used when no font is at hand (tests).
+pub struct EstimatedMetrics;
+impl TextMetrics for EstimatedMetrics {
+    fn caret(&self, t: &TextBox, shown: usize, geo: &Geometry) -> P {
+        let sz = t.size * geo.scale();
+        let (mut col, mut line) = (0usize, 0usize);
+        for c in t.text.chars().take(shown) {
+            if c == '\n' { col = 0; line += 1 } else { col += 1 }
+        }
+        (col as f32 * sz * 0.55, line as f32 * sz * 1.3 + sz * 0.6)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorMode {
+    Pointer,
+    Quill,
+}
+
+#[derive(Clone, Debug)]
+pub struct Ripple {
+    pub pos: P,
+    pub age: f32,
+    pub right: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Cursor {
+    /// local pixels on the agent's monitor
+    pub pos: P,
+    pub mode: CursorMode,
+    pub pressed: bool,
+    pub right: bool,
+    pub visible: bool,
+    /// the agent is waiting for the model
+    pub thinking: bool,
+    pub trail: VecDeque<(P, f32)>,
+    pub ripples: Vec<Ripple>,
+    pub clock: f32,
+    pub vel: P,
+    /// the quill is writing right now
+    pub writing: bool,
+}
+
+impl Cursor {
+    fn new() -> Cursor {
+        Cursor { pos: (0.0, 0.0), mode: CursorMode::Pointer, pressed: false, right: false, visible: false, thinking: false,
+                 trail: VecDeque::new(), ripples: vec![], clock: 0.0, vel: (0.0, 0.0), writing: false }
+    }
+}
+
+/// the rectangle shown while a screenshot is taken (local pixels)
+#[derive(Clone, Debug)]
+pub struct ShotView {
+    pub a: P,
+    pub b: P,
+    pub flash: f32,
+}
+
+pub const TRAIL_SECONDS: f32 = 0.38;
+
+#[derive(Clone, Debug)]
+enum Fx {
+    EraseStroke { drawing: String, stroke: u32 },
+    ClearDrawing(Option<String>),
+    TextClear(Option<String>),
+}
+
+#[derive(Clone, Debug)]
+enum Act {
+    Move { to: P, ms: Option<f32> },
+    Press(Button),
+    Release(Button),
+    Sleep(f32),
+    Follow(Vec<(P, f32)>),
+    Trace { drawing: String, stroke: u32, pts: Vec<P>, ms: f32 },
+    Write { name: String },
+    Type { text: Vec<char>, submit: bool },
+    Mode(CursorMode),
+    Fx(Fx),
+    GlideDrawing { name: String, to: P },
+    GlideText { name: String, to: P },
+    ShotGrow { a: P, b: P, ms: f32 },
+    ShotSave { rect: (f32, f32, f32, f32), stem: String },
+    ShotClear,
+    /// hide or show everything Autumn Air draws, so a screenshot shows only the desktop
+    Clean(bool),
+    /// an input action the user switched off in the settings was skipped
+    Blocked,
+}
+
+#[derive(Default)]
+struct St {
+    t: f32,
+    from: P,
+    idx: usize,
+    started: bool,
+    aux: f32,
+}
+
+struct Run {
+    acts: VecDeque<Act>,
+    st: St,
+    result: Option<String>,
+    blocked: bool,
+}
+
+struct Batch {
+    id: u64,
+    steps: VecDeque<Step>,
+    results: Vec<String>,
+    delay_left: Option<f32>,
+    cur: Option<Run>,
+}
+
+pub struct Director {
+    pub geo: Geometry,
+    pub cursor: Cursor,
+    pub shot: Option<ShotView>,
+    pub text_cps: f32,
+    pub type_cps: f32,
+    metrics: Box<dyn TextMetrics>,
+    batch: Option<Batch>,
+    queued: VecDeque<(u64, Vec<Step>)>,
+    done: Vec<(u64, Vec<String>)>,
+}
+
+fn lerp(a: P, b: P, u: f32) -> P {
+    (a.0 + (b.0 - a.0) * u, a.1 + (b.1 - a.1) * u)
+}
+fn dist(a: P, b: P) -> f32 {
+    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+}
+/// ease in and out, no overshoot
+pub fn ease(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+}
+/// how long the cursor takes for a distance: quick, never instant
+pub fn move_ms(d: f32, unit: f32) -> f32 {
+    (120.0 + (d / unit.max(0.3)) * 0.2).clamp(120.0, 480.0)
+}
+
+impl Director {
+    pub fn new(geo: Geometry, metrics: Box<dyn TextMetrics>) -> Director {
+        Director { geo, cursor: Cursor::new(), shot: None, text_cps: 38.0, type_cps: 28.0, metrics, batch: None, queued: VecDeque::new(), done: vec![] }
+    }
+    pub fn set_geometry(&mut self, geo: Geometry) {
+        self.geo = geo;
+    }
+    pub fn park(&mut self, local: P) {
+        self.cursor.pos = local;
+        self.cursor.trail.clear();
+    }
+    pub fn busy(&self) -> bool {
+        self.batch.is_some() || !self.queued.is_empty()
+    }
+    pub fn submit(&mut self, id: u64, steps: Vec<Step>) {
+        self.queued.push_back((id, steps));
+    }
+    pub fn take_done(&mut self) -> Vec<(u64, Vec<String>)> {
+        std::mem::take(&mut self.done)
+    }
+
+    /// stop everything now: the button goes up, the pen and the quill are put down, every batch ends
+    pub fn cancel(&mut self, host: &mut dyn Host) {
+        if self.cursor.pressed {
+            let b = if self.cursor.right { Button::Right } else { Button::Left };
+            host.pointer_up(self.geo.global(self.cursor.pos), b);
+            self.cursor.pressed = false;
+        }
+        self.cursor.mode = CursorMode::Pointer;
+        self.cursor.writing = false;
+        self.shot = None;
+        if let Some(b) = self.batch.take() {
+            let n = b.results.len();
+            let mut r = b.results;
+            r.push("cancelled".into());
+            let _ = n;
+            self.done.push((b.id, r));
+        }
+        for (id, steps) in self.queued.drain(..) {
+            self.done.push((id, steps.iter().map(|_| "cancelled".to_string()).collect()));
+        }
+    }
+
+    /// the user spoke or typed: a running `wait` ends now
+    pub fn skip_wait(&mut self) {
+        if let Some(b) = self.batch.as_mut() {
+            if let Some(run) = b.cur.as_mut() {
+                if matches!(run.acts.front(), Some(Act::Sleep(_))) && run.acts.len() == 1 {
+                    run.acts.clear();
+                }
+            }
+            if let Some(Step { op: Op::Wait { .. }, .. }) = b.steps.front() {
+                b.delay_left = None;
+            }
+        }
+    }
+
+    pub fn tick(&mut self, dt: f32, world: &mut World, host: &mut dyn Host) {
+        let dt = dt.min(0.1);
+        self.cursor.clock += dt;
+        let c = &mut self.cursor;
+        for r in c.ripples.iter_mut() {
+            r.age += dt;
+        }
+        c.ripples.retain(|r| r.age < 0.7);
+        let now = c.clock;
+        while c.trail.front().is_some_and(|(_, t)| now - t > TRAIL_SECONDS) {
+            c.trail.pop_front();
+        }
+        if let Some(s) = self.shot.as_mut() {
+            s.flash = (s.flash - dt * 4.0).max(0.0);
+        }
+        if self.batch.is_none() {
+            if let Some((id, steps)) = self.queued.pop_front() {
+                self.batch = Some(Batch { id, steps: steps.into(), results: vec![], delay_left: None, cur: None });
+            }
+        }
+        let mut left = dt;
+        let mut guard = 0;
+        while self.batch.is_some() && guard < 64 {
+            guard += 1;
+            let mut batch = self.batch.take().unwrap();
+            let finished = self.advance_batch(&mut batch, &mut left, world, host);
+            if finished {
+                self.done.push((batch.id, batch.results));
+                if let Some((id, steps)) = self.queued.pop_front() {
+                    self.batch = Some(Batch { id, steps: steps.into(), results: vec![], delay_left: None, cur: None });
+                    continue;
+                }
+                break;
+            }
+            self.batch = Some(batch);
+            if left <= 1e-5 {
+                break;
+            }
+        }
+        // a settled cursor still trails a point now and then so the ribbon can fade out
+        self.cursor.vel = (0.0, 0.0);
+    }
+
+    /// returns true when the whole batch is over
+    fn advance_batch(&mut self, b: &mut Batch, left: &mut f32, world: &mut World, host: &mut dyn Host) -> bool {
+        loop {
+            if b.cur.is_none() {
+                let Some(next) = b.steps.front() else { return true };
+                let d = b.delay_left.get_or_insert(next.delay_ms as f32 / 1000.0);
+                if *d > 0.0 {
+                    if *left < *d {
+                        *d -= *left;
+                        *left = 0.0;
+                        return false;
+                    }
+                    *left -= *d;
+                    *d = 0.0;
+                }
+                let step = b.steps.pop_front().unwrap();
+                b.delay_left = None;
+                b.cur = Some(self.compile(&step, world, host));
+            }
+            let run = b.cur.as_mut().unwrap();
+            loop {
+                let Some(mut act) = run.acts.pop_front() else { break };
+                match self.run_act(&mut act, &mut run.st, *left, world, host, &mut run.result, &mut run.blocked) {
+                    None => {
+                        run.acts.push_front(act);
+                        *left = 0.0;
+                        return false;
+                    }
+                    Some(rem) => {
+                        *left = rem;
+                        run.st = St::default();
+                    }
+                }
+            }
+            let run = b.cur.take().unwrap();
+            let mut r = run.result.unwrap_or_else(|| "ok".into());
+            if run.blocked {
+                r.push_str(" (the clicks and typing of the agent are switched off in the settings: only shown, nothing was sent to the desktop)");
+            }
+            b.results.push(r);
+        }
+    }
+
+    fn compile(&mut self, step: &Step, world: &mut World, host: &mut dyn Host) -> Run {
+        let g = self.geo;
+        let unit = g.scale();
+        let mut acts: VecDeque<Act> = VecDeque::new();
+        let mut result: Option<String> = None;
+        let err = |s: String| Some(format!("error: {s}"));
+        match &step.op {
+            Op::Wait { ms } => acts.push_back(Act::Sleep(*ms as f32)),
+            Op::Click { p, button } => {
+                let to = g.px(*p);
+                acts.push_back(Act::Move { to, ms: None });
+                if *button == Button::Right && !host.right_button_native() {
+                    acts.extend([Act::Press(Button::Left), Act::Sleep(720.0), Act::Release(Button::Left)]);
+                } else {
+                    acts.extend([Act::Press(*button), Act::Sleep(70.0), Act::Release(*button)]);
+                }
+                acts.push_back(Act::Sleep(90.0));
+            }
+            Op::ClickHold { p, button, ms } => {
+                acts.push_back(Act::Move { to: g.px(*p), ms: None });
+                let hold = if *button == Button::Right && !host.right_button_native() { (*ms as f32).max(720.0) } else { *ms as f32 };
+                let b = if *button == Button::Right && !host.right_button_native() { Button::Left } else { *button };
+                acts.extend([Act::Press(b), Act::Sleep(hold), Act::Release(b)]);
+            }
+            Op::Drag { pts, button } => {
+                acts.push_back(Act::Move { to: g.px(pts[0].0), ms: None });
+                let b = if *button == Button::Right && !host.right_button_native() { Button::Left } else { *button };
+                acts.extend([Act::Press(b), Act::Sleep(90.0)]);
+                acts.push_back(Act::Follow(pts[1..].iter().map(|(p, ms)| (g.px(*p), (*ms).max(30) as f32)).collect()));
+                acts.extend([Act::Sleep(90.0), Act::Release(b)]);
+            }
+            Op::Draw { drawing, pts, color, thickness, ms, closed, fill } => {
+                let id = world.add_stroke(drawing, Stroke { id: 0, pts: pts.clone(), color: *color, thickness: *thickness, closed: *closed, fill: *fill, shown: 0.0 });
+                let mut path: Vec<P> = pts.iter().map(|p| g.px(*p)).collect();
+                if *closed {
+                    path.push(path[0]);
+                }
+                let off = world.drawings.get(drawing).map(|d| d.offset).unwrap_or((0.0, 0.0));
+                let _ = off;
+                acts.push_back(Act::Move { to: path[0], ms: None });
+                acts.push_back(Act::Trace { drawing: drawing.clone(), stroke: id, pts: path, ms: *ms as f32 });
+                result = Some(format!("stroke {id} added to drawing \"{drawing}\""));
+            }
+            Op::EraseStroke { drawing, stroke } => {
+                let exists = world.drawings.get(drawing).is_some_and(|d| d.strokes.iter().any(|s| s.id == *stroke));
+                if exists {
+                    acts.push_back(Act::Fx(Fx::EraseStroke { drawing: drawing.clone(), stroke: *stroke }));
+                } else {
+                    result = err(format!("drawing \"{drawing}\" has no stroke {stroke}"));
+                }
+            }
+            Op::ClearDrawing { drawing } => {
+                if let Some(d) = drawing {
+                    if !world.drawings.contains_key(d) {
+                        result = err(format!("there is no drawing called \"{d}\""));
+                    }
+                }
+                if result.is_none() {
+                    acts.push_back(Act::Fx(Fx::ClearDrawing(drawing.clone())));
+                }
+            }
+            Op::MoveDrawing { drawing, d } => {
+                if let Some(cur) = world.drawings.get(drawing) {
+                    acts.push_back(Act::GlideDrawing { name: drawing.clone(), to: (cur.offset.0 + d.0, cur.offset.1 + d.1) });
+                } else {
+                    result = err(format!("there is no drawing called \"{drawing}\""));
+                }
+            }
+            Op::Screenshot { a, b, name } => {
+                let (pa, pb) = (g.px(*a), g.px(*b));
+                let x0 = pa.0.min(pb.0).clamp(0.0, g.size.0);
+                let y0 = pa.1.min(pb.1).clamp(0.0, g.size.1);
+                let (w, h) = ((pa.0 - pb.0).abs().min(g.size.0 - x0), (pa.1 - pb.1).abs().min(g.size.1 - y0));
+                if w < 4.0 || h < 4.0 {
+                    result = err("the rectangle is too small".into());
+                } else {
+                    let stem = name.clone().unwrap_or_else(|| "screenshot".into());
+                    acts.push_back(Act::Move { to: pa, ms: None });
+                    acts.push_back(Act::ShotGrow { a: pa, b: pb, ms: 520.0 });
+                    let gx = g.global((x0, y0));
+                    acts.push_back(Act::Clean(true));
+                    acts.push_back(Act::Sleep(380.0));
+                    acts.push_back(Act::ShotSave { rect: (gx.0, gx.1, w, h), stem });
+                    acts.push_back(Act::Clean(false));
+                    acts.push_back(Act::Sleep(260.0));
+                    acts.push_back(Act::ShotClear);
+                }
+            }
+            Op::TextWrite { name, p, text, color, size, thickness, append } => {
+                let existing = world.texts.contains_key(name);
+                let pos = p.or_else(|| world.texts.get(name).map(|t| t.pos)).unwrap_or((60.0, 60.0));
+                let (old, shown) = match (existing, *append) {
+                    (true, true) => {
+                        let t = &world.texts[name];
+                        (t.text.clone(), t.text.chars().count())
+                    }
+                    _ => (String::new(), 0),
+                };
+                let prev = world.texts.get(name).cloned();
+                let tb = TextBox {
+                    name: name.clone(),
+                    pos,
+                    text: format!("{old}{text}"),
+                    shown,
+                    color: color.or(prev.as_ref().map(|t| t.color)).unwrap_or(Rgba::PARCHMENT),
+                    size: size.or(prev.as_ref().map(|t| t.size)).unwrap_or(26.0),
+                    thickness: thickness.or(prev.as_ref().map(|t| t.thickness)).unwrap_or(1),
+                    wrap: prev.as_ref().map(|t| t.wrap).unwrap_or(460.0),
+                    rev: 0,
+                };
+                world.texts.insert(name.clone(), tb);
+                world.touch_text(name);
+                // the quill goes to where the writing starts
+                let origin = g.px(pos);
+                let off = self.metrics.caret(&world.texts[name], shown, &g);
+                acts.push_back(Act::Mode(CursorMode::Quill));
+                acts.push_back(Act::Move { to: (origin.0 + off.0, origin.1 + off.1), ms: None });
+                acts.push_back(Act::Write { name: name.clone() });
+                acts.push_back(Act::Mode(CursorMode::Pointer));
+                result = Some(format!("text box \"{name}\" written"));
+            }
+            Op::TextMove { name, p } => {
+                if world.texts.contains_key(name) {
+                    acts.push_back(Act::GlideText { name: name.clone(), to: *p });
+                } else {
+                    result = err(format!("there is no text box called \"{name}\""));
+                }
+            }
+            Op::TextClear { name } => {
+                if let Some(n) = name {
+                    if !world.texts.contains_key(n) {
+                        result = err(format!("there is no text box called \"{n}\""));
+                    }
+                }
+                if result.is_none() {
+                    acts.push_back(Act::Fx(Fx::TextClear(name.clone())));
+                }
+            }
+            Op::TypeText { text, submit } => {
+                if !host.input_allowed() {
+                    acts.push_back(Act::Blocked);
+                } else {
+                    acts.push_back(Act::Type { text: text.chars().collect(), submit: *submit });
+                }
+            }
+        }
+        let _ = unit;
+        Run { acts, st: St::default(), result, blocked: false }
+    }
+
+    fn set_pos(&mut self, p: P) {
+        let c = &mut self.cursor;
+        c.vel = (p.0 - c.pos.0, p.1 - c.pos.1);
+        if dist(p, c.pos) > 0.4 {
+            c.trail.push_back((p, c.clock));
+            if c.trail.len() > 160 {
+                c.trail.pop_front();
+            }
+        }
+        c.pos = p;
+    }
+
+    /// Some(left over time) when the act is done
+    #[allow(clippy::too_many_arguments)]
+    fn run_act(&mut self, act: &mut Act, st: &mut St, dt: f32, world: &mut World, host: &mut dyn Host, result: &mut Option<String>, blocked: &mut bool) -> Option<f32> {
+        let g = self.geo;
+        match act {
+            Act::Move { to, ms } => {
+                if !st.started {
+                    st.started = true;
+                    st.from = self.cursor.pos;
+                    if ms.is_none() {
+                        *ms = Some(move_ms(dist(st.from, *to), g.scale()));
+                    }
+                    self.cursor.visible = true;
+                }
+                let total = ms.unwrap() / 1000.0;
+                st.t += dt;
+                let u = if total <= 0.0 { 1.0 } else { st.t / total };
+                let p = lerp(st.from, *to, ease(u));
+                self.set_pos(p);
+                if self.cursor.pressed && host.input_allowed() {
+                    host.pointer_move(g.global(p));
+                }
+                if u >= 1.0 { Some(st.t - total) } else { None }
+            }
+            Act::Press(b) => {
+                self.cursor.pressed = true;
+                self.cursor.right = *b == Button::Right;
+                self.cursor.ripples.push(Ripple { pos: self.cursor.pos, age: 0.0, right: self.cursor.right });
+                if host.input_allowed() {
+                    host.pointer_down(g.global(self.cursor.pos), *b);
+                } else {
+                    *blocked = true;
+                }
+                Some(dt)
+            }
+            Act::Release(b) => {
+                self.cursor.pressed = false;
+                if host.input_allowed() {
+                    host.pointer_up(g.global(self.cursor.pos), *b);
+                }
+                Some(dt)
+            }
+            Act::Sleep(ms) => {
+                st.t += dt;
+                let total = *ms / 1000.0;
+                if st.t >= total { Some(st.t - total) } else { None }
+            }
+            Act::Follow(segs) => {
+                let mut left = dt;
+                loop {
+                    if st.idx >= segs.len() {
+                        return Some(left);
+                    }
+                    if !st.started {
+                        st.started = true;
+                        st.from = self.cursor.pos;
+                        st.t = 0.0;
+                    }
+                    let (to, ms) = segs[st.idx];
+                    let total = ms / 1000.0;
+                    st.t += left;
+                    let u = (st.t / total).min(1.0);
+                    let p = lerp(st.from, to, u);
+                    self.set_pos(p);
+                    if self.cursor.pressed && host.input_allowed() {
+                        host.pointer_move(g.global(p));
+                    }
+                    if st.t >= total {
+                        left = st.t - total;
+                        st.idx += 1;
+                        st.started = false;
+                    } else {
+                        return None;
+                    }
+                }
+            }
+            Act::Trace { drawing, stroke, pts, ms } => {
+                if !st.started {
+                    st.started = true;
+                    st.aux = pts.windows(2).map(|w| dist(w[0], w[1])).sum::<f32>();
+                    self.cursor.pressed = false;
+                }
+                st.t += dt;
+                let total = *ms / 1000.0;
+                let u = if total <= 0.0 { 1.0 } else { (st.t / total).min(1.0) };
+                // the pen tip at arc length u
+                let target = u * st.aux;
+                let mut acc = 0.0;
+                let mut tip = pts[0];
+                for w in pts.windows(2) {
+                    let l = dist(w[0], w[1]);
+                    if acc + l >= target {
+                        tip = lerp(w[0], w[1], if l > 0.0 { (target - acc) / l } else { 0.0 });
+                        break;
+                    }
+                    acc += l;
+                    tip = w[1];
+                }
+                self.set_pos(tip);
+                if let Some(d) = world.drawings.get_mut(drawing.as_str()) {
+                    if let Some(s) = d.strokes.iter_mut().find(|s| s.id == *stroke) {
+                        s.shown = u;
+                    }
+                }
+                world.touch_drawing(drawing);
+                if u >= 1.0 { Some(st.t - total) } else { None }
+            }
+            Act::Write { name } => {
+                let Some(tb) = world.texts.get_mut(name.as_str()) else { return Some(dt) };
+                let total_chars = tb.text.chars().count();
+                if !st.started {
+                    st.started = true;
+                    st.aux = tb.shown as f32;
+                }
+                st.t += dt;
+                self.cursor.writing = true;
+                st.aux += dt * self.text_cps;
+                let shown = (st.aux as usize).min(total_chars);
+                let changed = shown != tb.shown;
+                tb.shown = shown;
+                let pos = tb.pos;
+                let snapshot = tb.clone();
+                if changed {
+                    world.touch_text(name);
+                }
+                let off = self.metrics.caret(&snapshot, shown, &g);
+                let origin = g.px(pos);
+                let target = (origin.0 + off.0, origin.1 + off.1);
+                // the quill follows the caret closely but smoothly
+                let k = 1.0 - (-dt * 30.0).exp();
+                let p = lerp(self.cursor.pos, target, k);
+                self.set_pos(p);
+                if shown >= total_chars {
+                    st.t = 0.0;
+                    if dist(self.cursor.pos, target) < 1.5 {
+                        self.cursor.writing = false;
+                        return Some(0.0);
+                    }
+                }
+                None
+            }
+            Act::Type { text, submit } => {
+                if !st.started {
+                    st.started = true;
+                    st.aux = 0.0;
+                }
+                st.aux += dt * self.type_cps;
+                while (st.idx as f32) < st.aux && st.idx < text.len() {
+                    let ch = text[st.idx];
+                    let r = if ch == '\n' { host.press_enter() } else { host.type_text(&ch.to_string()) };
+                    if let Err(e) = r {
+                        *result = Some(format!("error: typing failed: {e}"));
+                        return Some(0.0);
+                    }
+                    st.idx += 1;
+                }
+                if st.idx >= text.len() {
+                    if *submit {
+                        if let Err(e) = host.press_enter() {
+                            *result = Some(format!("error: Enter failed: {e}"));
+                        }
+                    }
+                    if result.is_none() {
+                        *result = Some(format!("typed {} characters", text.len()));
+                    }
+                    Some(0.0)
+                } else {
+                    None
+                }
+            }
+            Act::Mode(m) => {
+                self.cursor.mode = *m;
+                if *m == CursorMode::Pointer {
+                    self.cursor.writing = false;
+                }
+                Some(dt)
+            }
+            Act::Fx(fx) => {
+                match fx {
+                    Fx::EraseStroke { drawing, stroke } => {
+                        if let Some(d) = world.drawings.get_mut(drawing.as_str()) {
+                            d.strokes.retain(|s| s.id != *stroke);
+                            if d.strokes.is_empty() {
+                                world.drawings.remove(drawing.as_str());
+                            }
+                        }
+                        world.bump();
+                    }
+                    Fx::ClearDrawing(None) => {
+                        world.drawings.clear();
+                        world.bump();
+                    }
+                    Fx::ClearDrawing(Some(n)) => {
+                        world.drawings.remove(n.as_str());
+                        world.bump();
+                    }
+                    Fx::TextClear(None) => {
+                        world.texts.clear();
+                        world.bump();
+                    }
+                    Fx::TextClear(Some(n)) => {
+                        world.texts.remove(n.as_str());
+                        world.bump();
+                    }
+                }
+                Some(dt)
+            }
+            Act::GlideDrawing { name, to } => {
+                let Some(d) = world.drawings.get_mut(name.as_str()) else { return Some(dt) };
+                if !st.started {
+                    st.started = true;
+                    st.from = d.offset;
+                }
+                st.t += dt;
+                let total = 0.45;
+                d.offset = lerp(st.from, *to, ease(st.t / total));
+                world.touch_drawing(name);
+                if st.t >= total { Some(st.t - total) } else { None }
+            }
+            Act::GlideText { name, to } => {
+                let Some(t) = world.texts.get_mut(name.as_str()) else { return Some(dt) };
+                if !st.started {
+                    st.started = true;
+                    st.from = t.pos;
+                }
+                st.t += dt;
+                let total = 0.45;
+                t.pos = lerp(st.from, *to, ease(st.t / total));
+                world.touch_text(name);
+                if st.t >= total { Some(st.t - total) } else { None }
+            }
+            Act::ShotGrow { a, b, ms } => {
+                st.t += dt;
+                let total = *ms / 1000.0;
+                let u = ease(st.t / total);
+                let corner = lerp(*a, *b, u);
+                self.set_pos(corner);
+                self.shot = Some(ShotView { a: *a, b: corner, flash: 0.0 });
+                if st.t >= total { Some(st.t - total) } else { None }
+            }
+            Act::ShotSave { rect, stem } => {
+                if let Some(s) = self.shot.as_mut() {
+                    s.flash = 1.0;
+                }
+                match host.screenshot(*rect, stem) {
+                    Ok(path) => *result = Some(format!("saved {path}")),
+                    Err(e) => *result = Some(format!("error: {e}")),
+                }
+                Some(dt)
+            }
+            Act::ShotClear => {
+                self.shot = None;
+                Some(dt)
+            }
+            Act::Clean(on) => {
+                host.clean_view(*on);
+                Some(dt)
+            }
+            Act::Blocked => {
+                *blocked = true;
+                Some(dt)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::parse_call;
+    use serde_json::json;
+
+    #[derive(Default)]
+    struct Rec {
+        log: Vec<String>,
+    }
+    impl Host for Rec {
+        fn pointer_down(&mut self, p: P, b: Button) {
+            self.log.push(format!("down {:.0},{:.0} {:?}", p.0, p.1, b));
+        }
+        fn pointer_move(&mut self, _p: P) {}
+        fn pointer_up(&mut self, p: P, b: Button) {
+            self.log.push(format!("up {:.0},{:.0} {:?}", p.0, p.1, b));
+        }
+        fn type_text(&mut self, s: &str) -> Result<(), String> {
+            self.log.push(format!("type {s}"));
+            Ok(())
+        }
+        fn press_enter(&mut self) -> Result<(), String> {
+            self.log.push("enter".into());
+            Ok(())
+        }
+        fn screenshot(&mut self, r: (f32, f32, f32, f32), stem: &str) -> Result<String, String> {
+            self.log.push(format!("shot {stem} {:.0}x{:.0}", r.2, r.3));
+            Ok(format!("/tmp/{stem}.png"))
+        }
+    }
+
+    fn run(calls: Vec<(&str, serde_json::Value)>) -> (Vec<String>, Vec<String>, World) {
+        let geo = Geometry { origin: (100.0, 50.0), size: (1000.0, 500.0) };
+        let mut d = Director::new(geo, Box::new(EstimatedMetrics));
+        let mut w = World::default();
+        let mut h = Rec::default();
+        let steps = calls.iter().map(|(n, a)| parse_call(n, a).unwrap()).collect();
+        d.submit(7, steps);
+        let mut guard = 0;
+        while d.busy() && guard < 20000 {
+            d.tick(0.016, &mut w, &mut h);
+            guard += 1;
+        }
+        let done = d.take_done();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].0, 7);
+        (done.into_iter().next().unwrap().1, h.log, w)
+    }
+
+    #[test]
+    fn click_goes_to_the_mapped_place() {
+        let (res, log, _) = run(vec![("click", json!({"x": 500, "y": 500}))]);
+        assert_eq!(res, vec!["ok"]);
+        assert_eq!(log, vec!["down 600,300 Left", "up 600,300 Left"]);
+    }
+
+    #[test]
+    fn chain_with_delay_and_drawing_and_text() {
+        let (res, log, w) = run(vec![
+            ("draw", json!({"drawing": "box", "points": [{"x": 100, "y": 100}, {"x": 300, "y": 100}, {"x": 300, "y": 300}], "color": "red"})),
+            ("text_write", json!({"name": "main", "x": 400, "y": 50, "text": "Hello\nworld"})),
+            ("click", json!({"x": 10, "y": 10, "delay_ms": 300})),
+            ("draw_erase_stroke", json!({"drawing": "box", "stroke": 1})),
+            ("type_text", json!({"text": "hi", "submit": true})),
+            ("screenshot", json!({"x1": 100, "y1": 100, "x2": 400, "y2": 300})),
+            ("text_clear", json!({"name": "nothing"})),
+        ]);
+        assert!(res[0].starts_with("stroke 1 added"), "{res:?}");
+        assert_eq!(res[1], "text box \"main\" written");
+        assert!(res[3] == "ok" && w.drawings.is_empty());
+        assert!(res[4].starts_with("typed 2"));
+        assert!(res[5].starts_with("saved"));
+        assert!(res[6].starts_with("error:"));
+        assert!(w.texts["main"].shown == 11);
+        assert_eq!(log, vec!["down 110,55 Left", "up 110,55 Left", "type h", "type i", "enter", "shot screenshot 300x100"]);
+    }
+
+    #[test]
+    fn drag_follows_the_points() {
+        let (res, log, _) = run(vec![("drag", json!({"points": [{"x": 0, "y": 0}, {"x": 1000, "y": 1000, "ms": 200}]}))]);
+        assert_eq!(res, vec!["ok"]);
+        assert_eq!(log, vec!["down 100,50 Left", "up 1100,550 Left"]);
+    }
+}

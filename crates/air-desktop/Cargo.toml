@@ -1,0 +1,39 @@
+[package]
+name = "air-desktop"
+version.workspace = true
+edition.workspace = true
+description = "Autumn Air desktop presence: click-through companion overlay, an own agent cursor, and input that does not hijack the user's pointer."
+license.workspace = true
+
+[features]
+default = ["portal"]
+# screen capture through xdg-desktop-portal and PipeWire (KDE Plasma, GNOME); needs the PipeWire development files
+portal = ["dep:ashpd", "dep:pipewire", "dep:tokio"]
+
+[dependencies]
+air-core = { path = "../air-core" }
+air-stage = { path = "../air-stage" }
+resvg = "0.47"
+log = "0.4"
+jpeg-encoder = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+smithay-client-toolkit = "0.21"
+wayland-client = "0.31"
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"], optional = true }
+pipewire = { version = "0.10", optional = true }
+tokio = { version = "1", features = ["rt", "time"], optional = true }
+xkbcommon = "0.8"
+memmap2 = "0.9"
+rustix = { version = "1", features = ["fs", "shm"] }
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_Pointer", "Win32_UI_Controls", "Win32_System_LibraryLoader", "Win32_UI_HiDpi"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10.1"
+core-graphics = { version = "0.25.0", features = ["elcapitan"] }
+libc = "0.2.191"

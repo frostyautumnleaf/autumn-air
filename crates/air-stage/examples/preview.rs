@@ -1,0 +1,104 @@
+//! Renders the stage to PNG files: `cargo run -p air-stage --example preview -- OUTDIR`
+use air_core::director::{Director, Geometry, Host};
+use air_core::tools::{Button, parse_call};
+use air_core::world::{P, World};
+use air_stage::art::{CompanionAnim, Mood};
+use air_stage::font::{FontMetrics, Fonts};
+use air_stage::render::{IRect, Stage};
+use resvg::tiny_skia::{Color, Pixmap};
+use serde_json::json;
+
+struct Nop;
+impl Host for Nop {
+    fn pointer_down(&mut self, _: P, _: Button) {}
+    fn pointer_move(&mut self, _: P) {}
+    fn pointer_up(&mut self, _: P, _: Button) {}
+    fn type_text(&mut self, _: &str) -> Result<(), String> { Ok(()) }
+    fn press_enter(&mut self) -> Result<(), String> { Ok(()) }
+    fn screenshot(&mut self, _: (f32, f32, f32, f32), _: &str) -> Result<String, String> { Ok("x.png".into()) }
+}
+
+fn main() {
+    let out = std::env::args().nth(1).unwrap_or_else(|| ".".into());
+    let fonts = Fonts::load().unwrap();
+    let (w, h) = (1280.0, 720.0);
+    let geo = Geometry { origin: (0.0, 0.0), size: (w, h) };
+    let mut d = Director::new(geo, Box::new(FontMetrics(fonts.clone())));
+    let mut world = World::default();
+    let mut stage = Stage::new(fonts.clone(), "leaflet", (w, h));
+    d.park((900.0, 500.0));
+    let calls = vec![
+        ("draw", json!({"drawing": "ring", "points": [{"x": 520, "y": 380}, {"x": 700, "y": 380}, {"x": 700, "y": 520}, {"x": 520, "y": 520}], "closed": true, "color": "red", "thickness": 6})),
+        ("draw", json!({"drawing": "arrow", "points": [{"x": 300, "y": 300}, {"x": 480, "y": 420}, {"x": 440, "y": 380}, {"x": 480, "y": 420}, {"x": 430, "y": 440}], "color": "#ffcc33", "thickness": 7, "duration_ms": 900})),
+        ("text_write", json!({"name": "main", "x": 330, "y": 40, "text": "Hello! I can see your screen.\nShall I open the browser?", "size": 30})),
+        ("click", json!({"x": 700, "y": 700})),
+    ];
+    d.cursor.thinking = false;
+    d.submit(1, calls.iter().map(|(n, a)| parse_call(n, a).unwrap()).collect());
+    let mut host = Nop;
+    let mut t = 0.0;
+    let mut saved = 0;
+    let mut bg = Pixmap::new(w as u32, h as u32).unwrap();
+    for y in 0..h as u32 {
+        for x in 0..w as u32 {
+            let i = ((y * w as u32 + x) * 4) as usize;
+            let g = 40 + (y * 40 / h as u32) as u8;
+            bg.data_mut()[i..i + 4].copy_from_slice(&[g, g + 8, g + 22, 255]);
+        }
+    }
+    let mut max_ms: f32 = 0.0;
+    while t < 9.0 {
+        d.tick(1.0 / 60.0, &mut world, &mut host);
+        t += 1.0 / 60.0;
+        let dmg = stage.damage(&d, &world);
+        let t0 = std::time::Instant::now();
+        for r in &dmg {
+            let mut px = Pixmap::new(r.w as u32, r.h as u32).unwrap();
+            stage.render(&d, &world, *r, 1.0, &mut px);
+            max_ms = max_ms.max(t0.elapsed().as_secs_f32() * 1000.0);
+        }
+        if (saved == 0 && t > 1.2) || (saved == 1 && t > 3.6) || (saved == 2 && t > 6.5) {
+            let mut full = bg.clone();
+            let mut layer = Pixmap::new(w as u32, h as u32).unwrap();
+            stage.render(&d, &world, IRect::new(0, 0, w as i32, h as i32), 1.0, &mut layer);
+            full.draw_pixmap(0, 0, layer.as_ref(), &resvg::tiny_skia::PixmapPaint::default(), resvg::tiny_skia::Transform::identity(), None);
+            full.save_png(format!("{out}/stage{saved}.png")).unwrap();
+            saved += 1;
+        }
+    }
+    println!("max region render {max_ms:.2} ms, busy={}", d.busy());
+    // companions
+    let mut sheet = Pixmap::new(1100, 300).unwrap();
+    sheet.fill(Color::from_rgba8(36, 24, 18, 255));
+    for (i, (id, mood)) in [("mistral", Mood::Idle), ("mistral", Mood::Listening), ("mistral", Mood::Thinking), ("mistral", Mood::Speaking), ("drift", Mood::Idle)].iter().enumerate() {
+        let mut c = CompanionAnim::new(id);
+        c.set_mood(*mood);
+        for _ in 0..90 { c.advance(1.0 / 30.0); }
+        let t0 = std::time::Instant::now();
+        let pm = c.render(210).unwrap();
+        if i == 0 { println!("companion render {:.2} ms", t0.elapsed().as_secs_f32() * 1000.0); }
+        sheet.draw_pixmap(i as i32 * 215, 20, pm.as_ref(), &resvg::tiny_skia::PixmapPaint::default(), resvg::tiny_skia::Transform::identity(), None);
+    }
+    sheet.save_png(format!("{out}/companions.png")).unwrap();
+
+    // ui screens
+    use air_core::config::Config;
+    use air_stage::ui::{Choices, RunInfo, Screen, Ui, UiInput};
+    let mut cfg = Config::default();
+    cfg.model.path = Some("/models/Qwen3.5-4B/Qwen3.5-4B-UD-Q8_K_XL.gguf".into());
+    cfg.model.dirs = vec!["/mnt/terrabyte/ai/models".into()];
+    let mut ui = Ui::new(fonts.clone(), &cfg);
+    ui.choices = Choices { models: air_core::gguf::scan(&["/mnt/terrabyte/ai/models/Qwen3.5-4B".into()]), outputs: vec!["DP-1".into(), "HDMI-A-1".into()], mics: vec!["Built-in".into()] };
+    let info = RunInfo { loading_text: "Loading the model into the GPU".into(), loading_secs: 14.0, state: Some(air_core::agent::AgentState::Thinking), step_ms: 410, prompt_tokens: 1650, reused_tokens: 1230, requests: 12, ..Default::default() };
+    for (name, scr) in [("menu", Screen::Menu), ("loading", Screen::Loading), ("running", Screen::Running), ("panel", Screen::Panel), ("settings", Screen::Settings), ("error", Screen::Error("The Strata engine is not built: build it in the strata-autumn-edition folder.".into()))] {
+        ui.screen = scr;
+        if name == "settings" { ui.open_settings(&cfg); }
+        let mut pm = None;
+        for _ in 0..40 { let (p, _) = ui.render(1.0 / 30.0, &UiInput::default(), &info, &cfg, 1.0); pm = Some(p); }
+        let pm = pm.unwrap();
+        let mut bgp = Pixmap::new(pm.width() + 40, pm.height() + 40).unwrap();
+        bgp.fill(Color::from_rgba8(70, 80, 100, 255));
+        bgp.draw_pixmap(20, 20, pm.as_ref(), &resvg::tiny_skia::PixmapPaint::default(), resvg::tiny_skia::Transform::identity(), None);
+        bgp.save_png(format!("{out}/ui_{name}.png")).unwrap();
+    }
+}

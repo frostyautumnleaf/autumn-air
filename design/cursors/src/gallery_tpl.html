@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Autumn Air agent cursors</title>
+<style>
+:root{--bg:#1d1a17;--panel:#2a2521;--ink:#f3e9dc;--mute:#b9a994;--line:#3b342d;--amber:#e8892b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;padding:32px 28px 56px;max-width:1120px;margin-inline:auto}
+h1{font-size:26px;margin:0 0 4px}.lead{color:var(--mute);margin:0 0 22px;max-width:70ch}
+.stage-wrap{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:26px}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.tabs button{background:#35302a;color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:6px 14px;font:inherit;cursor:pointer}
+.tabs button[aria-pressed=true]{background:var(--amber);color:#2a1606;border-color:var(--amber)}
+.stage{position:relative;height:300px;border-radius:10px;background:linear-gradient(160deg,#efe6d8,#d9cbb6);overflow:hidden;color:#3a2e22}
+.win{position:absolute;left:30px;top:26px;width:340px;height:236px;background:#fbf7f0;border-radius:10px;box-shadow:0 8px 24px #0003;border:1px solid #cdbfa8}
+.win .bar{height:26px;background:#e6dac6;border-radius:10px 10px 0 0;font-size:12px;padding:5px 12px;color:#6b5a45}
+.btn{position:absolute;left:34px;top:52px;width:150px;height:44px;border-radius:8px;background:#ddd2c0;border:1px solid #b9a98f;font-size:14px;display:flex;align-items:center;justify-content:center;transition:background .15s}
+.btn.on{background:#e8892b;color:#2a1606}
+.slider{position:absolute;left:34px;top:150px;width:260px;height:6px;border-radius:3px;background:#d3c6b0}
+.slider i{position:absolute;left:0;top:-7px;width:20px;height:20px;border-radius:50%;background:#b8742f;border:2px solid #fff;box-shadow:0 1px 4px #0004}
+.label{position:absolute;left:34px;top:178px;font-size:12px;color:#6b5a45}
+.status{position:absolute;right:26px;top:26px;width:200px;font-size:13px;background:#fbf7f0;border-radius:8px;padding:10px 12px;border:1px solid #cdbfa8}
+.agent{position:absolute;left:0;top:0;width:64px;height:64px;pointer-events:none;transition:left .9s cubic-bezier(.4,.1,.2,1),top .9s cubic-bezier(.4,.1,.2,1);z-index:5}
+.agent.snap{transition:none}
+.agent.dragging{transition:left .06s linear,top .06s linear}
+.ripple{position:absolute;width:12px;height:12px;border-radius:50%;border:3px solid var(--amber);opacity:0;pointer-events:none;transform:translate(-50%,-50%);z-index:4}
+.ripple.go{animation:rip .6s ease-out}
+@keyframes rip{0%{opacity:.9;width:12px;height:12px}100%{opacity:0;width:70px;height:70px}}
+.grid{display:grid;gap:18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.card h2{margin:0;font-size:18px}.card p{margin:2px 0 12px;color:var(--mute);font-size:14px}
+.states{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+figure{margin:0;text-align:center}
+.cell{height:112px;border-radius:10px;display:flex;align-items:center;justify-content:center;background:#efe6d8}
+.cell svg{width:96px;height:96px}
+figure:nth-child(even) .cell{background:#2a2622;border:1px solid #3b342d}
+figcaption{font-size:12px;color:var(--mute);margin-top:6px;letter-spacing:.04em;text-transform:uppercase}
+.group{margin:14px 0 -6px;font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}
+.note{color:var(--mute);font-size:13px;margin-top:22px}
+</style></head><body>
+<h1>Autumn Air agent cursors</h1>
+<p class="lead">The agent's own pointer. It is only a picture drawn by the overlay, so it never replaces the cursor you are using; the real click is sent separately. One character cursor (Leaflet) and one classic arrow (Pumpkin), for anyone who wants a normal-looking pointer. Every cursor has five states: idle, hover, press, drag, think, and the tip sits at (16, 16) in a 64&times;64 box.</p>
+<div class="stage-wrap"><div class="tabs" id="tabs"></div>
+<div class="stage" id="stage">
+  <div class="win"><div class="bar">Settings</div><div class="btn" id="btn">Turn on</div><div class="slider" id="sl"><i id="knob"></i></div><div class="label" id="lab">Volume 0</div></div>
+  <div class="status" id="status">agent: idle</div>
+  <div class="agent snap" id="agent"></div><div class="ripple" id="rip"></div>
+</div></div>
+<div class="grid"><!--CARDS--></div>
+<p class="note">Top: the scripted agent action (glide, hover, click, drag, think). Cards: every state on a light and a dark background.</p>
+<!--TEMPLATES-->
+<script>
+/*MANIFEST*/
+const $=id=>document.getElementById(id),agent=$('agent'),stage=$('stage'),rip=$('rip'),btn=$('btn'),knob=$('knob'),sl=$('sl'),lab=$('lab'),status=$('status');
+let cur=MANIFEST[0].id,run=0;
+function mount(id){cur=id;agent.innerHTML=$('t-'+id).innerHTML;document.querySelectorAll('.tabs button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.id==id));rip.style.borderColor=MANIFEST.find(m=>m.id==id).accent;}
+const tabs=$('tabs');MANIFEST.forEach(m=>{const b=document.createElement('button');b.textContent=m.name;b.dataset.id=m.id;b.onclick=()=>{mount(m.id);};tabs.appendChild(b);});
+const svg=()=>agent.firstElementChild,set=s=>{svg().dataset.state=s;status.textContent='agent: '+s;},sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function at(x,y){agent.style.left=(x-16)+'px';agent.style.top=(y-16)+'px';}
+function ripple(x,y){rip.style.left=x+'px';rip.style.top=y+'px';rip.classList.remove('go');void rip.offsetWidth;rip.classList.add('go');}
+async function loop(){const me=++run;
+  while(me==run){
+    agent.className='agent snap';btn.classList.remove('on');btn.textContent='Turn on';knob.style.left='0px';lab.textContent='Volume 0';set('idle');at(300,250);await sleep(60);agent.className='agent';await sleep(700);
+    at(110,92);await sleep(1000);set('hover');await sleep(500);set('press');ripple(110,92);btn.classList.add('on');btn.textContent='On';await sleep(260);set('hover');await sleep(250);set('idle');await sleep(500);
+    const r=sl.getBoundingClientRect(),s=stage.getBoundingClientRect(),y=r.top-s.top+3,x0=r.left-s.left+10;
+    at(x0,y);await sleep(1000);set('hover');await sleep(450);set('press');await sleep(260);set('drag');agent.className='agent dragging';
+    for(let i=1;i<=24;i++){const x=x0+i*(230/24);at(x,y);knob.style.left=(x-x0)+'px';lab.textContent='Volume '+Math.round((x-x0)/2.3);await sleep(55);}
+    set('hover');agent.className='agent';await sleep(500);set('think');await sleep(1700);set('idle');await sleep(900);
+  }}
+mount(MANIFEST[0].id);loop();
+</script></body></html>

@@ -1,0 +1,17 @@
+[package]
+name = "air-core"
+description = "Autumn Air core: settings, the agent loop, tools, the world the agent draws on, and the Strata backend."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+dirs = "6"
+ureq = { version = "3", features = ["json"] }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+libc = "0.2"
+log = "0.4"

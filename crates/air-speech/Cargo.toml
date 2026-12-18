@@ -1,0 +1,13 @@
+[package]
+name = "air-speech"
+description = "Autumn Air speech to text: the microphone, voice activity, and Whisper on the CPU."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+air-core = { path = "../air-core" }
+cpal = "0.18.2"
+log = "0.4"
+ureq = "3"
+whisper-rs = { version = "0.16.0", features = ["log_backend"] }

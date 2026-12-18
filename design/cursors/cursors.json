@@ -1,0 +1,60 @@
+[
+  {
+    "id": "leaflet",
+    "name": "Leaflet",
+    "group": "character",
+    "blurb": "A single aspen leaf. The leaf tip is the tip of the cursor.",
+    "file": "svg/01-leaflet.svg",
+    "hotspot": [
+      16,
+      16
+    ],
+    "viewBox": [
+      64,
+      64
+    ],
+    "accent": "#e8892b",
+    "accent_rgb": [
+      232,
+      137,
+      43
+    ],
+    "states": [
+      "idle",
+      "hover",
+      "press",
+      "drag",
+      "think"
+    ],
+    "static": "svg/static/01-leaflet-STATE.svg"
+  },
+  {
+    "id": "pumpkin",
+    "name": "Pumpkin",
+    "group": "classic",
+    "blurb": "Warm orange with a dark brown edge.",
+    "file": "svg/02-pumpkin.svg",
+    "hotspot": [
+      16,
+      16
+    ],
+    "viewBox": [
+      64,
+      64
+    ],
+    "accent": "#e8892b",
+    "accent_rgb": [
+      232,
+      137,
+      43
+    ],
+    "states": [
+      "idle",
+      "hover",
+      "press",
+      "drag",
+      "think"
+    ],
+    "static": "svg/static/02-pumpkin-STATE.svg"
+  }
+]
