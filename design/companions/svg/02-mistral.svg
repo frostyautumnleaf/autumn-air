@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" class="av-mistral" data-state="idle" role="img" aria-label="Mistral, voice orb: an Autumn Air companion"><style>.av-mistral{--fd:5.6s;--fa:-9px;--ox:120px;--oy:120px;--od:18s;--odt:3s}
+.av-mistral .fl{animation:fl var(--fd) ease-in-out infinite}
+.av-mistral .sh{transform-box:fill-box;transform-origin:center;animation:sh var(--fd) ease-in-out infinite}
+.av-mistral .bl{transform-box:fill-box;transform-origin:center;animation:bl 5.4s infinite}
+.av-mistral .hl{transform-box:fill-box;transform-origin:center;animation:hl 4.2s ease-in-out infinite}
+.av-mistral .lk{transform-box:view-box;transform-origin:120px 120px;transition:transform .6s cubic-bezier(.3,.7,.3,1)}
+.av-mistral .ey{transition:transform .4s ease}
+.av-mistral .vo{opacity:0;transform-box:fill-box;transform-origin:center}
+.av-mistral .sm{transition:opacity .15s}
+.av-mistral .th{opacity:0;transition:opacity .3s}
+.av-mistral .td{transform-box:fill-box;transform-origin:center;animation:td 1.3s ease-in-out infinite}
+.av-mistral .td:nth-child(2){animation-delay:.18s}
+.av-mistral .td:nth-child(3){animation-delay:.36s}
+.av-mistral .or{transform-box:view-box;transform-origin:var(--ox) var(--oy);animation:or var(--od) linear infinite}
+.av-mistral[data-state=listening] .lk{transform:rotate(-5deg) translateX(-2px)}
+.av-mistral[data-state=listening] .hl{animation-duration:1.9s}
+.av-mistral[data-state=thinking] .ey{transform:translateY(-3px)}
+.av-mistral[data-state=thinking] .th{opacity:1}
+.av-mistral[data-state=thinking] .or{animation-duration:var(--odt)}
+.av-mistral[data-state=speaking] .hl{animation-duration:.9s}
+.av-mistral[data-state=speaking] .sm{opacity:0}
+.av-mistral[data-state=speaking] .vo{opacity:1;animation:talk .36s ease-in-out infinite}
+@keyframes fl{0%,100%{transform:translateY(0)}50%{transform:translateY(var(--fa))}}
+@keyframes sh{0%,100%{transform:scale(1);opacity:.95}50%{transform:scale(.8);opacity:.6}}
+@keyframes bl{0%,93%,100%{transform:scaleY(1)}96.5%{transform:scaleY(.08)}}
+@keyframes hl{0%,100%{transform:scale(1);opacity:.7}50%{transform:scale(1.07);opacity:1}}
+@keyframes td{0%,100%{transform:translateY(0) scale(.85);opacity:.5}50%{transform:translateY(-5px) scale(1);opacity:1}}
+@keyframes or{to{transform:rotate(360deg)}}
+@keyframes talk{0%,100%{transform:scaleY(.35)}50%{transform:scaleY(1.2)}}
+@media (prefers-reduced-motion:reduce){.av-mistral *{animation:none!important;transition:none!important}}
+.av-mistral{--ox:120px;--oy:112px;--od:36s;--odt:2.4s;--fa:-7px;--fd:6s;--bt:11s}
+.av-mistral[data-state=thinking]{--bt:2.6s}
+.av-mistral .b{transform-box:view-box;transform-origin:120px 112px;animation:bo var(--bt) linear infinite}
+.av-mistral .b2{animation-direction:reverse;animation-duration:calc(var(--bt) * 1.3)}
+.av-mistral .b3{animation-duration:calc(var(--bt) * 1.7)}
+.av-mistral .orb{transform-box:view-box;transform-origin:120px 112px;transition:transform .5s ease}
+.av-mistral[data-state=listening] .orb{transform:scale(1.07)}
+.av-mistral[data-state=speaking] .orb{animation:mp .5s ease-in-out infinite}
+.av-mistral .rp{opacity:0;transform-box:view-box;transform-origin:120px 112px}
+.av-mistral[data-state=listening] .rp{animation:rp 1.9s ease-out infinite}
+.av-mistral[data-state=listening] .rp2{animation-delay:.95s}
+.av-mistral .core{transform-box:fill-box;transform-origin:center;animation:hl 3.6s ease-in-out infinite}
+@keyframes bo{to{transform:rotate(360deg)}}
+@keyframes mp{0%,100%{transform:scale(1)}50%{transform:scale(1.09)}}
+@keyframes rp{0%{transform:scale(1);opacity:.7}100%{transform:scale(1.55);opacity:0}}</style><defs><radialGradient id="mistral-sg"><stop offset="0" stop-color="#3A2417" stop-opacity=".30"/><stop offset="1" stop-color="#3A2417" stop-opacity="0"/></radialGradient><clipPath id="mistral-cp"><circle cx="120" cy="112" r="58"/></clipPath>
+<radialGradient id="mistral-base" cx=".4" cy=".35" r=".8"><stop offset="0" stop-color="#FFF4DA"/><stop offset="1" stop-color="#F9C77A"/></radialGradient>
+<radialGradient id="mistral-in" cx=".5" cy=".5" r=".5"><stop offset=".62" stop-color="#6B1F2B" stop-opacity="0"/><stop offset="1" stop-color="#6B1F2B" stop-opacity=".34"/></radialGradient>
+<radialGradient id="mistral-halo"><stop offset="0" stop-color="#F9C77A" stop-opacity=".55"/><stop offset="1" stop-color="#F9C77A" stop-opacity="0"/></radialGradient>
+<radialGradient id="mistral-cr" cx=".4" cy=".4" r=".7"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#FFD58A" stop-opacity="0"/></radialGradient><g id="mistral-leaf"><path d="M0-10C7-5 7 5 0 11-7 5-7-5 0-10Z"/><path d="M0-6V10" stroke="#fff" stroke-opacity=".5" stroke-width="1.2" fill="none"/></g></defs><ellipse class="sh" cx="120" cy="228" rx="46" ry="7" fill="url(#mistral-sg)"/><g class="fl"><g class="lk">
+<circle class="hl" cx="120" cy="112" r="92" fill="url(#mistral-halo)"/>
+<circle class="rp" cx="120" cy="112" r="58" fill="none" stroke="#F2A33A" stroke-width="2.2"/><circle class="rp rp2" cx="120" cy="112" r="58" fill="none" stroke="#D9582B" stroke-width="1.6"/>
+<g class="or"><use href="#mistral-leaf" transform="translate(120.0 24.0) rotate(90) scale(1.35)" fill="#F7C948"/><use href="#mistral-leaf" transform="translate(171.7 40.8) rotate(126) scale(1.35)" fill="#F2A33A"/><use href="#mistral-leaf" transform="translate(203.7 84.8) rotate(162) scale(1.35)" fill="#EE8A2F"/><use href="#mistral-leaf" transform="translate(203.7 139.2) rotate(198) scale(1.35)" fill="#E0612A"/><use href="#mistral-leaf" transform="translate(171.7 183.2) rotate(234) scale(1.35)" fill="#C2512A"/><use href="#mistral-leaf" transform="translate(120.0 200.0) rotate(270) scale(1.35)" fill="#A13224"/><use href="#mistral-leaf" transform="translate(68.3 183.2) rotate(306) scale(1.35)" fill="#C2512A"/><use href="#mistral-leaf" transform="translate(36.3 139.2) rotate(342) scale(1.35)" fill="#EE8A2F"/><use href="#mistral-leaf" transform="translate(36.3 84.8) rotate(378) scale(1.35)" fill="#F2A33A"/><use href="#mistral-leaf" transform="translate(68.3 40.8) rotate(414) scale(1.35)" fill="#F7C948"/></g>
+<g class="orb"><circle cx="120" cy="112" r="58" fill="url(#mistral-base)"/>
+<g clip-path="url(#mistral-cp)"><ellipse class="b b1" cx="120" cy="112" rx="74" ry="34" fill="#F2A33A" opacity=".85"/><ellipse class="b b2" cx="120" cy="112" rx="38" ry="76" fill="#E0702A" opacity=".6"/><ellipse class="b b3" cx="132" cy="122" rx="52" ry="46" fill="#C9506A" opacity=".4"/><circle class="core" cx="112" cy="104" r="26" fill="url(#mistral-cr)"/></g>
+<circle cx="120" cy="112" r="58" fill="url(#mistral-in)"/><circle cx="120" cy="112" r="58" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="2"/>
+<path d="M80 80A52 52 0 0 1 112 62" stroke="#fff" stroke-opacity=".8" stroke-width="5" fill="none" stroke-linecap="round"/><circle cx="126" cy="60" r="2.4" fill="#fff" opacity=".8"/></g>
+</g></g></svg>

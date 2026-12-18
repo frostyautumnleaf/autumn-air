@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Autumn Air companions</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=Fraunces:ital,opsz,wght@0,9..144,500;1,9..144,400&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#2E1D17;--cream:#F6EFE3;--bark:#5B3A26;--russet:#C2512A;--line:#D9CBB4}
+*{box-sizing:border-box}
+body{margin:0;background:var(--cream);color:var(--ink);font:16px/1.5 'DM Sans',system-ui,sans-serif}
+h1,h2,h3{font-family:Fraunces,Georgia,serif;font-weight:500;margin:0;letter-spacing:-.01em}
+header{max-width:1180px;margin:0 auto;padding:56px 28px 20px}
+.eyebrow{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#7A5B45;margin:0 0 12px}
+h1{font-size:clamp(34px,5vw,56px);line-height:1.05;max-width:16ch}
+.lede{max-width:60ch;color:#4A3427;margin:18px 0 26px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.bar button,.chip{min-height:44px;padding:0 18px;border-radius:999px;border:1px solid #CDBFA8;background:#fff;color:var(--ink);font:600 14px 'DM Sans',sans-serif;cursor:pointer}
+.bar button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#FFF6E8}
+.bar button:focus-visible,.stagebtn:focus-visible,.fb:focus-visible{outline:2px solid #6E2F1B;outline-offset:3px}
+.bar .sep{width:1px;height:28px;background:var(--line);margin:0 6px}
+main{max-width:1180px;margin:0 auto;padding:12px 28px 40px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));gap:22px}
+.card{background:#FBF7EF;border:1px solid var(--line);border-radius:18px;overflow:hidden;display:flex;flex-direction:column}
+.stagebtn{position:relative;display:block;width:100%;height:270px;border:0;padding:0;cursor:pointer;overflow:hidden;text-align:left;background:var(--bg)}
+.win{position:absolute;left:18px;top:22px;width:62%;height:190px;background:#FBF8F2;border-radius:10px;box-shadow:0 12px 28px rgba(60,40,25,.2);padding:12px;display:flex;flex-direction:column;gap:9px}
+.win i{display:block;height:8px;border-radius:4px;background:#E2D8C6}
+.win .d{display:flex;gap:5px;margin-bottom:2px}.win .d b{width:8px;height:8px;border-radius:50%;background:#D8CCB8}
+.av{position:absolute;right:10px;bottom:8px;width:210px;height:210px}
+.badge{position:absolute;left:14px;bottom:12px;background:rgba(46,29,23,.86);color:#FFF6E8;font:600 12px 'DM Sans',sans-serif;padding:5px 11px;border-radius:999px}
+.meta{padding:18px 20px 20px;display:flex;flex-direction:column;gap:8px}
+.meta h3{font-size:28px}.role{font-style:italic;color:#8C3A1E;margin:-4px 0 2px}
+.meta p{margin:0;color:#4A3427;font-size:15px}.note{font-size:14px;color:#5A4334;min-height:3.3em;border-top:1px solid #E6DAC6;padding-top:10px;margin-top:4px!important}
+.pal{display:flex;gap:7px;margin-top:4px}.pal span{width:22px;height:22px;border-radius:50%;border:1px solid rgba(46,29,23,.25)}
+section.desk{max-width:1180px;margin:0 auto;padding:8px 28px 60px}
+section.desk h2{font-size:34px;margin-bottom:6px}.desk p{max-width:62ch;color:#4A3427;margin:0 0 18px}
+.screen{position:relative;height:520px;border-radius:18px;overflow:hidden;background:linear-gradient(170deg,#9FB4BD 0%,#D8C9AE 52%,#E0A877 100%);border:1px solid var(--line)}
+.screen .w1,.screen .w2,.screen .w3{position:absolute;background:#FBF8F2;border-radius:12px;box-shadow:0 18px 40px rgba(60,40,25,.25);padding:16px;display:flex;flex-direction:column;gap:10px}
+.w1{left:5%;top:9%;width:48%;height:62%}.w2{right:6%;top:18%;width:34%;height:52%;background:#2B3440!important}.w3{left:24%;bottom:7%;width:44%;height:26%}
+.w2 i{background:#46556A!important}.screen i{display:block;height:9px;border-radius:5px;background:#E2D8C6}
+.fb{position:absolute;left:0;top:0;width:128px;height:128px;border:0;background:none;padding:0;cursor:pointer;will-change:transform}
+.fb .tip{position:absolute;left:50%;top:-6px;transform:translateX(-50%);background:var(--ink);color:#FFF6E8;font:600 12px 'DM Sans',sans-serif;padding:3px 9px;border-radius:999px;opacity:0;transition:opacity .15s;pointer-events:none;white-space:nowrap}
+.fb:hover .tip,.fb:focus-visible .tip{opacity:1}
+.tokens{display:flex;flex-wrap:wrap;gap:14px;margin-top:20px}
+.tk{display:flex;align-items:center;gap:8px;font-size:13px;color:#4A3427}.tk span{width:28px;height:28px;border-radius:8px;border:1px solid rgba(46,29,23,.2)}
+%%CSS%%
+</style>
+</head>
+<body>
+<header>
+<p class="eyebrow">autumn-air · design study</p>
+<h1>Two companions for a desktop that has weather</h1>
+<p class="lede">Each companion is a single animated SVG with the same four states: idle, listening, thinking and speaking. Either can replace the other without changing how the app drives it. Click a card to step through its states.</p>
+<div class="bar" role="group" aria-label="State for every companion">
+<button type="button" data-all="auto" aria-pressed="true">Auto</button><span class="sep"></span>
+<button type="button" data-all="idle" aria-pressed="false">Idle</button>
+<button type="button" data-all="listening" aria-pressed="false">Listening</button>
+<button type="button" data-all="thinking" aria-pressed="false">Thinking</button>
+<button type="button" data-all="speaking" aria-pressed="false">Speaking</button>
+</div>
+</header>
+<main><div class="grid">%%CARDS%%</div></main>
+<section class="desk">
+<h2>On a desktop</h2>
+<p>Both at 128 px, drifting over a busy screen. Hover one and it listens; click it and it speaks.</p>
+<div class="screen" id="screen">
+<div class="w1"><div class="d"></div><i style="width:46%"></i><i style="width:82%"></i><i style="width:70%"></i><i style="width:90%"></i><i style="width:58%"></i><i style="width:76%"></i><i style="width:40%"></i></div>
+<div class="w2"><i style="width:60%"></i><i style="width:84%"></i><i style="width:50%"></i><i style="width:72%"></i><i style="width:66%"></i></div>
+<div class="w3"><i style="width:34%"></i><i style="width:88%"></i><i style="width:62%"></i></div>
+%%FLOATERS%%
+</div>
+<div class="tokens" aria-label="Shared palette">%%TOKENS%%</div>
+</section>
+<script>
+const STATES=["idle","listening","thinking","speaking"];
+const reduce=matchMedia("(prefers-reduced-motion: reduce)");
+let auto=true,timer=0;
+const cards=[...document.querySelectorAll(".card")];
+function setState(card,st){const a=card.querySelector(".av");a.dataset.state=st;card.querySelector(".badge").textContent=st[0].toUpperCase()+st.slice(1);card.querySelector(".note").textContent=card.dataset[st];card._st=st}
+cards.forEach((c,i)=>{c._st="idle";setState(c,STATES[i%4]);c.querySelector(".stagebtn").addEventListener("click",()=>{stopAuto();setState(c,STATES[(STATES.indexOf(c._st)+1)%4])})});
+function pressed(v){document.querySelectorAll("[data-all]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.all===v)))}
+function stopAuto(){auto=false;clearInterval(timer);pressed("")}
+function startAuto(){auto=true;pressed("auto");clearInterval(timer);if(reduce.matches)return;timer=setInterval(()=>cards.forEach(c=>setState(c,STATES[(STATES.indexOf(c._st)+1)%4])),3400)}
+document.querySelectorAll("[data-all]").forEach(b=>b.addEventListener("click",()=>{if(b.dataset.all==="auto"){startAuto()}else{stopAuto();pressed(b.dataset.all);cards.forEach(c=>setState(c,b.dataset.all))}}));
+reduce.addEventListener("change",()=>{if(auto)startAuto()});startAuto();
+const scr=document.getElementById("screen"),fl=[...scr.querySelectorAll(".fb")];
+fl.forEach((f,i)=>{f._p=[Math.random()*6,Math.random()*6];f._r=[.11+i*.013,.09+i*.011];f._a=f.querySelector(".fa");
+ f.addEventListener("mouseenter",()=>{if(f._a.dataset.state==="idle")f._a.dataset.state="listening"});
+ f.addEventListener("mouseleave",()=>{if(f._a.dataset.state==="listening")f._a.dataset.state="idle"});
+ f.addEventListener("click",()=>{f._a.dataset.state="speaking";clearTimeout(f._t);f._t=setTimeout(()=>f._a.dataset.state="idle",2600)})});
+function place(t){const W=scr.clientWidth-128,H=scr.clientHeight-128;fl.forEach((f,i)=>{const bx=(i+.5)/fl.length*W,by=(i%2?.66:.3)*H;const x=bx+Math.sin(t*f._r[0]+f._p[0])*W*.07,y=by+Math.sin(t*f._r[1]+f._p[1])*H*.1;
+ f.style.transform=`translate(${Math.max(0,Math.min(W,x))}px,${Math.max(0,Math.min(H,y))}px)`})}
+let raf;function loop(ts){place(ts/1000);raf=requestAnimationFrame(loop)}
+function motion(){cancelAnimationFrame(raf);if(reduce.matches)place(0);else raf=requestAnimationFrame(loop)}
+reduce.addEventListener("change",motion);window.addEventListener("resize",()=>place(0));motion();
+</script>
+</body>
+</html>

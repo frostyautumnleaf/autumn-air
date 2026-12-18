@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" class="av-drift" data-state="idle" role="img" aria-label="Drift, dusk cloud: an Autumn Air companion"><style>.av-drift{--fd:5.6s;--fa:-9px;--ox:120px;--oy:120px;--od:18s;--odt:3s}
+.av-drift .fl{animation:fl var(--fd) ease-in-out infinite}
+.av-drift .sh{transform-box:fill-box;transform-origin:center;animation:sh var(--fd) ease-in-out infinite}
+.av-drift .bl{transform-box:fill-box;transform-origin:center;animation:bl 5.4s infinite}
+.av-drift .hl{transform-box:fill-box;transform-origin:center;animation:hl 4.2s ease-in-out infinite}
+.av-drift .lk{transform-box:view-box;transform-origin:120px 120px;transition:transform .6s cubic-bezier(.3,.7,.3,1)}
+.av-drift .ey{transition:transform .4s ease}
+.av-drift .vo{opacity:0;transform-box:fill-box;transform-origin:center}
+.av-drift .sm{transition:opacity .15s}
+.av-drift .th{opacity:0;transition:opacity .3s}
+.av-drift .td{transform-box:fill-box;transform-origin:center;animation:td 1.3s ease-in-out infinite}
+.av-drift .td:nth-child(2){animation-delay:.18s}
+.av-drift .td:nth-child(3){animation-delay:.36s}
+.av-drift .or{transform-box:view-box;transform-origin:var(--ox) var(--oy);animation:or var(--od) linear infinite}
+.av-drift[data-state=listening] .lk{transform:rotate(-5deg) translateX(-2px)}
+.av-drift[data-state=listening] .hl{animation-duration:1.9s}
+.av-drift[data-state=thinking] .ey{transform:translateY(-3px)}
+.av-drift[data-state=thinking] .th{opacity:1}
+.av-drift[data-state=thinking] .or{animation-duration:var(--odt)}
+.av-drift[data-state=speaking] .hl{animation-duration:.9s}
+.av-drift[data-state=speaking] .sm{opacity:0}
+.av-drift[data-state=speaking] .vo{opacity:1;animation:talk .36s ease-in-out infinite}
+@keyframes fl{0%,100%{transform:translateY(0)}50%{transform:translateY(var(--fa))}}
+@keyframes sh{0%,100%{transform:scale(1);opacity:.95}50%{transform:scale(.8);opacity:.6}}
+@keyframes bl{0%,93%,100%{transform:scaleY(1)}96.5%{transform:scaleY(.08)}}
+@keyframes hl{0%,100%{transform:scale(1);opacity:.7}50%{transform:scale(1.07);opacity:1}}
+@keyframes td{0%,100%{transform:translateY(0) scale(.85);opacity:.5}50%{transform:translateY(-5px) scale(1);opacity:1}}
+@keyframes or{to{transform:rotate(360deg)}}
+@keyframes talk{0%,100%{transform:scaleY(.35)}50%{transform:scaleY(1.2)}}
+@media (prefers-reduced-motion:reduce){.av-drift *{animation:none!important;transition:none!important}}
+.av-drift{--fd:7s;--fa:-8px}
+.av-drift .bp{transform-box:fill-box;transform-origin:center;animation:bp 5s ease-in-out infinite}
+.av-drift .bp:nth-child(2){animation-delay:-1.2s}.av-drift .bp:nth-child(3){animation-delay:-2.4s}.av-drift .bp:nth-child(4){animation-delay:-3.6s}.av-drift .bp:nth-child(5){animation-delay:-.6s}
+.av-drift .sd{opacity:0;animation:sd 7s ease-in infinite}
+.av-drift[data-state=listening] .sd{animation-play-state:paused;opacity:0}
+.av-drift[data-state=speaking] .sd{animation-duration:2.6s}
+@keyframes bp{0%,100%{transform:scale(1)}50%{transform:scale(1.04)}}
+@keyframes sd{0%{transform:translate(0,0) rotate(0);opacity:0}12%{opacity:1}100%{transform:translate(var(--dx),var(--dy)) rotate(55deg);opacity:0}}</style><defs><radialGradient id="drift-sg"><stop offset="0" stop-color="#3A2417" stop-opacity=".30"/><stop offset="1" stop-color="#3A2417" stop-opacity="0"/></radialGradient><linearGradient id="drift-cl" gradientUnits="userSpaceOnUse" x1="0" y1="66" x2="0" y2="182"><stop offset="0" stop-color="#FFF9EC"/><stop offset=".55" stop-color="#FDDDB1"/><stop offset="1" stop-color="#F0A08A"/></linearGradient>
+<g id="drift-seed"><path d="M0 0V17" stroke="#8C6A4A" stroke-width="1.5" stroke-linecap="round"/><g stroke="#FFF1CF" stroke-width="1.4" stroke-linecap="round"><path d="M0 0L-10-9M0 0L-6-12M0 0L0-13M0 0L6-12M0 0L10-9"/></g><g fill="#FFF1CF"><circle cx="-10" cy="-9" r="1.3"/><circle cx="-6" cy="-12" r="1.3"/><circle cx="0" cy="-13" r="1.3"/><circle cx="6" cy="-12" r="1.3"/><circle cx="10" cy="-9" r="1.3"/></g></g><g id="drift-leaf"><path d="M0-10C7-5 7 5 0 11-7 5-7-5 0-10Z"/><path d="M0-6V10" stroke="#fff" stroke-opacity=".5" stroke-width="1.2" fill="none"/></g></defs><ellipse class="sh" cx="120" cy="228" rx="46" ry="7" fill="url(#drift-sg)"/><g class="fl"><g class="lk">
+<g fill="url(#drift-cl)"><circle class="bp" cx="120" cy="126" r="46"/><circle class="bp" cx="80" cy="140" r="32"/><circle class="bp" cx="160" cy="140" r="34"/><circle class="bp" cx="96" cy="104" r="30"/><circle class="bp" cx="142" cy="102" r="32"/><rect x="52" y="140" width="136" height="38" rx="19"/></g>
+<circle cx="92" cy="96" r="12" fill="#fff" opacity=".4"/><circle cx="76" cy="124" r="7" fill="#fff" opacity=".3"/>
+<use class="sd" href="#drift-seed" x="168" y="90" style="--dx:42px;--dy:-58px"/>
+<use class="sd" href="#drift-seed" x="150" y="76" style="--dx:30px;--dy:-52px;animation-delay:2.3s"/>
+<use class="sd" href="#drift-seed" x="180" y="108" style="--dx:36px;--dy:-44px;animation-delay:4.6s"/>
+<use class="sd" href="#drift-seed" x="86" y="78" style="--dx:-34px;--dy:-52px;animation-delay:1.2s"/>
+<use href="#drift-leaf" transform="translate(114 74) rotate(-30) scale(1.55)" fill="#C2512A"/>
+<ellipse cx="90" cy="144" rx="7" ry="4.9" fill="#E8683A" opacity="0.4"/><ellipse cx="154" cy="144" rx="7" ry="4.9" fill="#E8683A" opacity="0.4"/><g class="ey"><g class="bl"><ellipse cx="104" cy="128" rx="6" ry="8" fill="#2E1D17"/><circle cx="106" cy="125.0" r="2.3" fill="#fff"/><circle cx="102" cy="130.8" r="1.1" fill="#fff" opacity=".7"/></g><g class="bl"><ellipse cx="140" cy="128" rx="6" ry="8" fill="#2E1D17"/><circle cx="142" cy="125.0" r="2.3" fill="#fff"/><circle cx="138" cy="130.8" r="1.1" fill="#fff" opacity=".7"/></g></g><path class="sm" d="M113 142Q122 150 131 142" fill="none" stroke="#2E1D17" stroke-width="2.8" stroke-linecap="round"/><ellipse class="vo" cx="122" cy="145" rx="6.5" ry="5.6" fill="#7A2E1B"/><g class="th"><circle class="td" cx="176" cy="70" r="4.2" fill="#F0A08A"/><circle class="td" cx="189" cy="61" r="5.4" fill="#F0A08A"/><circle class="td" cx="205.9" cy="51" r="7" fill="#F0A08A"/></g></g></g></svg>
