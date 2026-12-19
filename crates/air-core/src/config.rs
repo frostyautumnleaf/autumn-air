@@ -53,6 +53,9 @@ pub struct VideoCfg {
     /// the most video tokens one step may spend; more frames than that are thinned out. 0 = automatic: six frame
     /// groups of the current size (at least 3200 tokens)
     pub token_budget: u32,
+    /// set by the program when the chosen model is a Gemma 4: it reads every frame as a picture, so a step takes fewer frames
+    #[serde(skip)]
+    pub gemma: bool,
     pub jpeg_quality: u8,
     /// make the frames on the graphics card (resize, colour conversion and JPEG compression as compute shaders); off, or with no usable card, the CPU makes them
     pub gpu: bool,
@@ -95,7 +98,10 @@ pub struct StrataCfg {
     /// set by the program when the chosen model is a Qwen4: Strata also needs its `q4_lite` engine build
     #[serde(skip)]
     pub qwen4: bool,
-    /// set by the program from `[model] lora` when the run starts: the adapter Strata loads with the model (Qwen4 only)
+    /// set by the program when the chosen model is a Gemma 4: Strata also needs its `strata-gemma` engine build
+    #[serde(skip)]
+    pub gemma: bool,
+    /// set by the program from `[model] lora` when the run starts: the adapter Strata loads with the model (Qwen4 and Gemma 4)
     #[serde(skip)]
     pub lora: Option<PathBuf>,
 }
@@ -181,12 +187,12 @@ impl Default for ModelCfg {
 }
 impl Default for VideoCfg {
     fn default() -> Self {
-        VideoCfg { fps: 24, max_side: 0, token_budget: 0, jpeg_quality: 70, gpu: true }
+        VideoCfg { fps: 24, max_side: 0, token_budget: 0, gemma: false, jpeg_quality: 70, gpu: true }
     }
 }
 impl Default for StrataCfg {
     fn default() -> Self {
-        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: Gpus::auto(), prefill: "auto".into(), draft: 4, layer_split: "auto".into(), args: vec![], env: Default::default(), headless: false, qwen4: false, lora: None }
+        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: Gpus::auto(), prefill: "auto".into(), draft: 4, layer_split: "auto".into(), args: vec![], env: Default::default(), headless: false, qwen4: false, gemma: false, lora: None }
     }
 }
 impl Default for SpeechCfg {

@@ -292,6 +292,8 @@ pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static Atomic
     let model = if opts.backend.is_some() { None } else { Some(choose_model(&cfg, &paths)?) };
     if let Some(m) = &model {
         cfg.strata.qwen4 = m.arch == air_core::gguf::QWEN4;
+        cfg.strata.gemma = m.arch == air_core::gguf::GEMMA4;
+        cfg.video.gemma = cfg.strata.gemma;
         if let Some(l) = &cfg.model.lora {
             gguf::check_lora(l, m)?;
         }

@@ -185,6 +185,8 @@ impl App {
     fn sync_qwen4(&mut self) {
         let arch = self.cfg.model.path.as_ref().and_then(|p| self.ui.choices.models.iter().find(|m| &m.path == p).cloned().or_else(|| gguf::probe(p))).map(|m| m.arch);
         self.cfg.strata.qwen4 = arch.as_deref() == Some(gguf::QWEN4);
+        self.cfg.strata.gemma = arch.as_deref() == Some(gguf::GEMMA4);
+        self.cfg.video.gemma = self.cfg.strata.gemma;
         self.cfg.strata.lora = self.cfg.model.lora.clone();
         self.setup.refresh(&self.cfg.strata);
     }
@@ -193,7 +195,7 @@ impl App {
         let path = self.cfg.model.path.clone().ok_or("No model is chosen: open Settings and pick one, or put a Qwen3.5 GGUF with its mmproj in the models folder of the Autumn Air folder.")?;
         let info = self.ui.choices.models.iter().find(|m| m.path == path).cloned().or_else(|| gguf::probe(&path)).ok_or_else(|| format!("{} is not a readable GGUF model.", path.display()))?;
         if !info.usable() {
-            return Err(format!("{} cannot be used: the agent needs a Qwen3.5 family model with a vision projector (mmproj file) next to it, because it watches the screen as video.", info.label()));
+            return Err(format!("{} cannot be used: the agent needs a Qwen3.5 / Qwen4 or Gemma 4 model with a vision projector (mmproj file) next to it, because it watches the screen as video (Gemma 4 needs the mmproj file next to it too).", info.label()));
         }
         if let Some(l) = &self.cfg.model.lora {
             gguf::check_lora(l, &info)?;
@@ -349,7 +351,7 @@ impl App {
 
     /// Start watching the monitor the agent is on.
     fn open_capture(&mut self, notes: &mut Vec<String>) -> Option<CaptureHandle> {
-        let enc = EncodeCfg { max_side: self.cfg.video.max_side, quality: self.cfg.video.jpeg_quality, token_budget: self.cfg.video.token_budget, fps: self.cfg.video.fps, gpu: self.cfg.video.gpu };
+        let enc = EncodeCfg { max_side: self.cfg.video.max_side, quality: self.cfg.video.jpeg_quality, token_budget: self.cfg.video.token_budget, gemma: self.cfg.video.gemma, fps: self.cfg.video.fps, gpu: self.cfg.video.gpu };
         // one saved answer of the sharing dialog for each monitor (the dialog is about one screen)
         let safe: String = self.mon.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
         let token = self.paths.state().join(format!("screencast_token_{safe}"));

@@ -60,6 +60,8 @@ pub struct EncodeCfg {
     pub quality: u8,
     /// the settings' video token budget (0 = automatic) and frame rate: they say how many frames can be used
     pub token_budget: u32,
+    /// the model is a Gemma 4 (it reads each frame as a picture): fewer frames are useful
+    pub gemma: bool,
     pub fps: u32,
     /// make the frames on the graphics card (the CPU does it when there is none)
     pub gpu: bool,
@@ -195,7 +197,7 @@ pub fn publish(shared: &CaptureShared, feed: &Feed, clock: &Clock, src: &[u8], w
     // a dozen frames every few seconds. Turning every one of 24 frames a second into a JPEG would cost a
     // core for pictures nobody reads, so only as many are made as a step can use.
     let (tw0, th0) = target_size(w, h, cfg.max_side);
-    let usable = air_core::agent::video_budget(cfg.token_budget, tw0, th0) / air_core::agent::group_tokens(tw0, th0).max(1) * 2;
+    let usable = air_core::agent::video_budget_for(cfg.gemma, cfg.token_budget, tw0, th0) / air_core::agent::group_tokens_for(cfg.gemma, tw0, th0).max(1) * 2;
     let want_fps = (usable as f32 / 2.0).clamp(4.0, cfg.fps.max(1) as f32);
     let last = f64::from_bits(shared.last_encode.load(std::sync::atomic::Ordering::Relaxed));
     if t - last < 0.9 / want_fps as f64 {

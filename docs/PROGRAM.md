@@ -10,18 +10,20 @@
   named by `STRATA_ROOT`, the `strata-autumn-edition` folder inside the Autumn Air folder (where Install puts it),
   `~/strata-autumn-edition` or `~/.local/share/strata-autumn-edition`.
   Install and Update also build Strata's Gemma 4 / Muse-Glimmer engine (`build-gemma/strata-gemma`, a small
-  separate build; if it fails the install goes on and the log says so). The agent itself still runs on the
-  Qwen engines only: Gemma 4 reads pictures but not video, so Autumn Air does not offer a Gemma model.
+  separate build; if it fails the install goes on and the log says so). **Gemma 4 (E2B / E4B)** is an agent model too:
+  Strata's Gemma engine reads each frame as a picture with its timestamp (Gemma 4's own way of reading video),
+  so a step sends a few frames at full detail (the automatic budget is four pictures; the settings' video token budget
+  changes it) instead of a Qwen-sized clip, and the engine does not keep the pictures of an earlier step.
 - optional: a **LoRA adapter** (a llama.cpp adapter GGUF, such as the `adapter.gguf` of each step of an Autumn Conditioning
   training run). **Settings > Model > LoRA** lists the adapters it finds, like the model list: in `<Autumn Air folder>/loras`,
   the LoRA folder of the settings (`[model] lora_dirs`, searched up to three folders deep, so `run/checkpoint-250/adapter.gguf`
   is found), the model folders and the chosen model's folder. The chosen one (`[model] lora`, or `--lora FILE` for one run,
-  also with `--server`) is passed to Strata as `--lora` when Start runs. Strata loads adapters on Qwen4 models only, so for any
-  other model Start refuses with a message; an adapter made for another architecture is refused too. Not verified end to end
-  with Strata's Qwen4 engine on a card yet (the graphics cards were busy training), only the list, the checks and the
-  arguments that are passed.
-- a **Qwen3.5 / Qwen3.6 GGUF with its vision file** (`mmproj*.gguf` in the same folder). The model must read
-  video, so a model without a vision projector is refused with a message. Dense Qwen3.5 models work since
+  also with `--server`) is passed to Strata as `--lora` when Start runs. Strata loads adapters on Qwen4 and Gemma 4 models
+  only, so for any other model Start refuses with a message; an adapter made for another architecture is refused too.
+  Checked with Strata's Gemma engine against llama.cpp with the same adapter (see Strata's docs/GEMMA_ENGINE.md); not
+  yet run end to end on Qwen4 (the graphics cards were busy training).
+- a **Qwen3.5 / Qwen3.6 / Qwen4 or Gemma 4 GGUF with its vision file** (`mmproj*.gguf` in the same folder). The model must
+  read the screen, so a model without a vision projector is refused with a message. Dense Qwen3.5 models work since
   strata-autumn-edition gained dense Qwen3.5 support; the 4B is fine to try, a bigger model is better at
   pointing at things.
 - an NVIDIA GPU for Strata (the backend's requirement, not Autumn Air's). The video is made and read on the GPU
@@ -120,6 +122,12 @@ so a model that is too big for one card still runs. The log says which cards ("g
 is split over them)"). `--gpus 0,2` names the cards, `--gpus all` forces all, and `[strata] gpu` in `config.toml` takes a number,
 a list (`[0, 2]`), `"all"` or `"auto"` (the default: card 0 in the desktop program, every usable card in server mode). The
 desktop program keeps to card 0 unless told, because that card draws your screen.
+
+Gemma 4 (`gemma4`): `strata-gemma` on one card (the first card picked), started with `--model`, `--mmproj`, the chosen LoRA
+(`--lora`) and, when an `mtp-*.gguf` (Gemma 4's own small drafter, architecture `gemma4-assistant`) sits next to the model,
+`--mtp` with `draft` words guessed ahead (at most 3: 2, 3, 4 and 6 were measured and 3 was the fastest; about 1.5x
+faster writing, the same text distribution). A LoRA that is not merged costs speed (68 instead of 91 words a second on an
+RTX 5070 Ti), MTP gets most of it back. The agent's thinking setting is passed as it is.
 
 Models: a Qwen3.5 / Qwen3.6 family model (dense or MoE) with its `mmproj` file, or **Qwen4-35B-A3B** (`qwen4exp`, files in
 one or two parts). Qwen4 runs on a second engine build that Strata compiles for its shape (`build-q4lite`), and needs a pack

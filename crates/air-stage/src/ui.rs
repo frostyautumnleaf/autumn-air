@@ -1139,7 +1139,7 @@ impl Ui {
                 }
             }
             1 => {
-                setrow(p, x0, right, y0, "AI model", "A Qwen3.5 or Qwen4 model with its vision file.", DIM);
+                setrow(p, x0, right, y0, "AI model", "A Qwen3.5, Qwen4 or Gemma 4 model with its vision file.", DIM);
                 let names: Vec<String> = self.choices.models.iter().map(|m| m.label()).collect();
                 let cur = self.draft.model.path.as_ref().and_then(|pth| self.choices.models.iter().position(|m| &m.path == pth));
                 let empty = if names.is_empty() { "none found: set a model folder below" } else { "choose a model" };
@@ -1147,7 +1147,7 @@ impl Ui {
                     self.draft.model.path = Some(self.choices.models[i].path.clone());
                 }
                 let y = y0 + ROW_H;
-                setrow(p, x0, right, y, "LoRA", "Loaded with the model (Qwen4 only).", DIM);
+                setrow(p, x0, right, y, "LoRA", "Loaded with the model (Qwen4, Gemma 4).", DIM);
                 let mut names: Vec<String> = vec!["none".to_string()];
                 names.extend(self.choices.loras.iter().map(|m| gguf::lora_label(&m.path)));
                 let (cur, shown) = match &self.draft.model.lora {

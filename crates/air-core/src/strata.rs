@@ -20,6 +20,8 @@ pub struct Install {
     pub python: PathBuf,
     /// the engine built for Qwen4 (`build-q4lite/strata`), when it is built
     pub engine_q4: Option<PathBuf>,
+    /// the Gemma 4 engine (`build-gemma/strata-gemma`), when it is built
+    pub engine_gemma: Option<PathBuf>,
 }
 
 /// where the engine for Qwen4-35B-A3B is built to
@@ -27,7 +29,7 @@ pub fn q4_engine(root: &Path) -> PathBuf {
     root.join("build-q4lite/strata")
 }
 
-/// where the Gemma 4 / Muse-Glimmer engine (`strata-gemma`) is built to; the install makes it, nothing in the agent runs on it yet
+/// where the Gemma 4 / Muse-Glimmer engine (`strata-gemma`) is built to; the install makes it, the agent runs Gemma 4 on it
 pub fn gemma_engine(root: &Path) -> PathBuf {
     root.join("build-gemma/strata-gemma")
 }
@@ -71,7 +73,8 @@ pub fn locate(cfg: &StrataCfg, paths: &Paths) -> Result<Install, String> {
         first_existing(&[root.join("terminal/.venv/bin/python"), home.join(".local/share/strata/terminal/current/python/bin/python3"), root.join("terminal/python/bin/python3"), PathBuf::from("/usr/bin/python3")])
     }).ok_or("no Python found for Strata's terminal: set [strata] python")?;
     let engine_q4 = Some(q4_engine(&root)).filter(|p| p.exists());
-    Ok(Install { root, bin, engine, vision, python, engine_q4 })
+    let engine_gemma = Some(gemma_engine(&root)).filter(|p| p.exists());
+    Ok(Install { root, bin, engine, vision, python, engine_q4, engine_gemma })
 }
 
 /// A graphics card Strata could use, as `nvidia-smi` numbers it.
@@ -118,6 +121,9 @@ pub fn pick_cards(sel: &Gpus, headless: bool, all: &[Card]) -> Vec<u32> {
 pub fn prepare(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths) -> Result<(PathBuf, String), String> {
     if model.arch == crate::gguf::QWEN4 {
         return prepare_qwen4(cfg, ins, model, paths);
+    }
+    if model.arch == crate::gguf::GEMMA4 {
+        return prepare_gemma(cfg, ins, model, paths);
     }
     let stem = model.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "model".into());
     let safe: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
@@ -280,6 +286,59 @@ fn prepare_qwen4(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
     Ok((file, name))
 }
 
+/// Gemma 4 (E2B / E4B): `strata-gemma`, one card. The screen reaches it as timestamped pictures that the engine reads itself
+/// (the vision projector next to the model), a LoRA adapter chosen in Settings is applied while it runs, and the model's own
+/// small drafter (`mtp-*.gguf` in its folder) makes it write about 1.5x faster.
+fn prepare_gemma(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths) -> Result<(PathBuf, String), String> {
+    let engine = ins.engine_gemma.clone().ok_or("Gemma 4 runs on its own engine build (strata-gemma), which is not built yet. Open Settings > Backend and press Install (or Update) to build it.")?;
+    let mmproj = model.mmproj.clone().ok_or("this model has no vision file (mmproj*.gguf) next to it: Autumn Air needs a model that reads pictures")?;
+    let safe = safe_name(model);
+    let name = format!("autumn-air-{safe}").to_lowercase();
+    let cards = pick_cards(&cfg.gpu, cfg.headless, &if matches!(cfg.gpu, Gpus::Many(_) | Gpus::One(_)) { vec![] } else { cards() });
+    let card = cards.first().copied().unwrap_or(0);
+    if cards.len() > 1 {
+        log::info!("Gemma 4 runs on one card: using card {card} of {}", cards.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
+    }
+    let mut args: Vec<String> = vec![
+        "--model".into(), model.path.to_string_lossy().to_string(), "--ctx".into(), cfg.context.to_string(),
+        "--mmproj".into(), mmproj.to_string_lossy().to_string(), "--gpu".into(), card.to_string(),
+    ];
+    if let Some(l) = &cfg.lora {
+        args.extend(["--lora".to_string(), l.to_string_lossy().to_string()]);
+    }
+    if cfg.draft > 0 {
+        match crate::gguf::gemma_mtp(&model.path) {
+            // three guesses a round was the fastest of 2, 3, 4 and 6 on an RTX 5070 Ti
+            Some(m) => {
+                let k = cfg.draft.clamp(1, 3);
+                args.extend(["--mtp".to_string(), m.to_string_lossy().to_string(), "--mtp-draft".into(), k.to_string()]);
+                log::info!("MTP drafting on: {k} words guessed ahead ({})", m.display());
+            }
+            None => log::info!("no mtp-*.gguf (the Gemma 4 drafter) next to the model: it runs without MTP"),
+        }
+    }
+    args.extend(cfg.args.iter().cloned());
+    let mut env = cfg.env.clone();
+    // the engine numbers the cards the way nvidia-smi does
+    env.entry("CUDA_DEVICE_ORDER".to_string()).or_insert_with(|| "PCI_BUS_ID".to_string());
+    let run = json!({
+        "exe": engine,
+        "arch": "gemma4",
+        "model_name": name,
+        "tokenizer": paths.strata().join("packs").join(&safe).join("tokenizer"),
+        "args": args,
+        "cwd": ins.root,
+        "env": env,
+        "host": "127.0.0.1",
+        "open_browser": false
+    });
+    let dir = paths.strata().join("run");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join(format!("{safe}.json"));
+    std::fs::write(&file, serde_json::to_string_pretty(&run).unwrap()).map_err(|e| e.to_string())?;
+    Ok((file, name))
+}
+
 pub struct Backend {
     child: Child,
     pub base: String,
@@ -298,7 +357,7 @@ impl Backend {
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log2));
-        if !cfg.qwen4 {
+        if !cfg.qwen4 && !cfg.gemma {
             // the Qwen3.5 agent cache: snapshots at named prompt positions, and few periodic ones (the Qwen4 engine has no use for them)
             cmd.env("STRATA_Q36_ANCHORS", "4").env("STRATA_Q36_CKPT_N", "2");
         }

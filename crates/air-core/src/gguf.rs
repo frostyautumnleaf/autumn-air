@@ -16,8 +16,12 @@ pub struct ModelInfo {
     pub adapter: bool,
 }
 
-/// architectures Strata's Qwen3.5 / Qwen3.6 engine runs (video reading needs a projector next to the file)
-pub const AGENT_ARCHS: &[&str] = &["qwen35", "qwen35moe", QWEN4];
+/// architectures the agent runs on: Strata's Qwen3.5 / Qwen3.6 / Qwen4 engines and its Gemma 4 engine (they read the screen
+/// with a vision projector that sits next to the model file)
+pub const AGENT_ARCHS: &[&str] = &["qwen35", "qwen35moe", QWEN4, GEMMA4];
+
+/// Gemma 4 (E2B / E4B): Strata runs it on `strata-gemma`, its own engine; the screen reaches it as timestamped pictures
+pub const GEMMA4: &str = "gemma4";
 
 /// Qwen4-35B-A3B: Strata runs it on its own engine build (the `q4_lite` shape), with a pack made from the files
 pub const QWEN4: &str = "qwen4exp";
@@ -216,14 +220,14 @@ pub fn lora_label(p: &Path) -> String {
 }
 
 /// Whether `lora` can be loaded with `model`: an adapter GGUF made for the model's architecture, and an engine that runs
-/// adapters (Strata's Qwen4 engine; the others have no LoRA support).
+/// adapters (Strata's Qwen4 and Gemma 4 engines; the others have no LoRA support).
 pub fn check_lora(lora: &Path, model: &ModelInfo) -> Result<(), String> {
     let info = probe(lora).ok_or_else(|| format!("{} is not a readable GGUF file.", lora.display()))?;
     if !info.adapter {
         return Err(format!("{} is not a LoRA adapter (a GGUF with general.type = adapter).", lora_label(lora)));
     }
-    if model.arch != QWEN4 {
-        return Err(format!("Strata loads LoRA adapters on Qwen4 models only; {} is not one. Choose \"none\" for the LoRA in Settings, or pick a Qwen4 model.", model.label()));
+    if model.arch != QWEN4 && model.arch != GEMMA4 {
+        return Err(format!("Strata loads LoRA adapters on Qwen4 and Gemma 4 models only; {} is neither. Choose \"none\" for the LoRA in Settings, or pick one of those models.", model.label()));
     }
     if !info.arch.is_empty() && info.arch != model.arch {
         return Err(format!("The LoRA {} was made for the architecture \"{}\", the model is \"{}\".", lora_label(lora), info.arch, model.arch));
@@ -316,6 +320,26 @@ mod shard_tests {
     }
 
     #[test]
+    fn gemma_is_an_agent_model_with_its_drafter_and_takes_a_lora() {
+        let d = std::env::temp_dir().join(format!("air-gemma-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("gemma-4-E4B-it-Q8_0.gguf"), head(&[("general.architecture", "gemma4"), ("general.name", "G")])).unwrap();
+        std::fs::write(d.join("mmproj-BF16.gguf"), head(&[("general.architecture", "clip")])).unwrap();
+        std::fs::write(d.join("mtp-gemma-4-E4B-it.gguf"), head(&[("general.architecture", "gemma4-assistant")])).unwrap();
+        std::fs::write(d.join("adapter.gguf"), head(&[("general.type", "adapter"), ("general.architecture", "gemma4")])).unwrap();
+        std::fs::write(d.join("other.gguf"), head(&[("general.type", "adapter"), ("general.architecture", "qwen4exp")])).unwrap();
+        let found = scan(&[d.clone()]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].arch, GEMMA4);
+        assert!(found[0].usable(), "a Gemma 4 with its mmproj is an agent model");
+        assert_eq!(gemma_mtp(&found[0].path), Some(d.join("mtp-gemma-4-E4B-it.gguf")));
+        assert!(check_lora(&d.join("adapter.gguf"), &found[0]).is_ok());
+        assert!(check_lora(&d.join("other.gguf"), &found[0]).unwrap_err().contains("qwen4exp"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn adapters_are_listed_as_loras_and_never_as_models() {
         let d = std::env::temp_dir().join(format!("air-loras-{}", std::process::id()));
         let step = d.join("run-a/checkpoint-250");
@@ -362,6 +386,16 @@ mod shard_tests {
         assert_eq!(found[0].bytes, f1.len() as u64 + 500);
         let _ = std::fs::remove_dir_all(&d);
     }
+}
+
+/// The multi-token-prediction drafter of a Gemma 4 model: the `mtp-*.gguf` (architecture `gemma4-assistant`) in its folder
+pub fn gemma_mtp(model: &Path) -> Option<PathBuf> {
+    let dir = model.parent()?;
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| {
+        p.file_name().map(|n| n.to_string_lossy().to_lowercase()).is_some_and(|n| n.starts_with("mtp") && n.ends_with(".gguf"))
+    }).collect();
+    found.sort();
+    found.into_iter().find(|p| probe(p).is_some_and(|i| i.arch == "gemma4-assistant"))
 }
 
 /// Whether the model file carries its own draft layer (MTP): the tensors `blk.N.nextn.*` are named in the header at the

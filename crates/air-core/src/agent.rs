@@ -202,15 +202,37 @@ pub fn group_tokens(w: u32, h: u32) -> u32 {
 
 /// what one step may spend on video: the setting, or (0) six groups of the current size and at least 3200 tokens
 pub fn video_budget(setting: u32, w: u32, h: u32) -> u32 {
-    if setting > 0 { setting } else { (group_tokens(w, h) * 6).max(3200) }
+    video_budget_for(false, setting, w, h)
+}
+
+/// tokens of one group of two frames for the model that reads them: Qwen reads 32-pixel cells of a frame pair, Gemma 4 reads each
+/// frame as a picture of 48-pixel cells (1120 tokens at most, which is what its LoRA was trained on)
+pub fn group_tokens_for(gemma: bool, w: u32, h: u32) -> u32 {
+    if gemma { 2 * (w.div_ceil(48).max(1) * h.div_ceil(48).max(1)).min(1120) } else { group_tokens(w, h) }
+}
+
+/// the video budget of a step: the setting, or (0) six groups for Qwen, and for Gemma two groups (four pictures: it does not
+/// keep the pictures of earlier steps, so every one is read again)
+pub fn video_budget_for(gemma: bool, setting: u32, w: u32, h: u32) -> u32 {
+    if setting > 0 {
+        setting
+    } else if gemma {
+        (group_tokens_for(true, w, h) * 2).max(2000)
+    } else {
+        (group_tokens(w, h) * 6).max(3200)
+    }
 }
 
 pub fn pick_frames(all: Vec<Arc<Frame>>, token_budget: u32) -> Vec<Arc<Frame>> {
+    pick_frames_for(false, all, token_budget)
+}
+
+pub fn pick_frames_for(gemma: bool, all: Vec<Arc<Frame>>, token_budget: u32) -> Vec<Arc<Frame>> {
     if all.is_empty() {
         return all;
     }
-    let per_group = group_tokens(all[0].w, all[0].h);
-    let max_groups = (video_budget(token_budget, all[0].w, all[0].h) / per_group.max(1)).clamp(1, 96) as usize;
+    let per_group = group_tokens_for(gemma, all[0].w, all[0].h);
+    let max_groups = (video_budget_for(gemma, token_budget, all[0].w, all[0].h) / per_group.max(1)).clamp(1, 96) as usize;
     let max_frames = max_groups * 2;
     let mut out: Vec<Arc<Frame>> = if all.len() > max_frames {
         let n = max_frames;
@@ -297,10 +319,10 @@ pub fn run(env: Env, link: Link, client: Client, model: String) {
         pending.extend(env.inbox.take());
         let gen0 = env.inbox.generation();
         let speaking = env.inbox.speaking_since();
-        let frames = pick_frames(env.feed.since(last_end.max(env.clock.now() - 8.0)), env.cfg.video.token_budget);
+        let frames = pick_frames_for(env.cfg.video.gemma, env.feed.since(last_end.max(env.clock.now() - 8.0)), env.cfg.video.token_budget);
         if let Some(f) = frames.first() {
             // the history gets what the context has left after the video, the system prompt and the tools
-            let video = video_budget(env.cfg.video.token_budget, f.w, f.h) as usize;
+            let video = video_budget_for(env.cfg.video.gemma, env.cfg.video.token_budget, f.w, f.h) as usize;
             history.max_tokens = ctx.saturating_sub(video + 4500).clamp(2000, ctx / 2);
         }
         if frames.is_empty() && pending.is_empty() {
@@ -482,6 +504,19 @@ mod tests {
         assert!((p.last().unwrap().t - 99.0 / 24.0).abs() < 1e-6);
         let one = pick_frames(vec![frame(1.0)], 3200);
         assert_eq!(one.len(), 2);
+    }
+
+    #[test]
+    fn gemma_takes_fewer_frames_and_counts_pictures() {
+        let big = |t: f64| Arc::new(Frame { t, w: 1920, h: 1088, jpeg: vec![0xff, 0xd8, 0xff, 0xd9] });
+        // 1920x1088 is 40 x 23 cells of 48 pixels: 920 tokens a picture, 1840 a group
+        assert_eq!(group_tokens_for(true, 1920, 1088), 1840);
+        assert_eq!(group_tokens_for(true, 3840, 2160), 2240, "a picture stops at 1120 tokens");
+        assert_eq!(group_tokens_for(false, 1920, 1088), group_tokens(1920, 1088));
+        let all: Vec<_> = (0..100).map(|i| big(i as f64 / 24.0)).collect();
+        assert_eq!(pick_frames_for(true, all.clone(), 0).len(), 4, "automatic: two groups");
+        assert!(pick_frames_for(false, all, 0).len() >= 12);
+        assert_eq!(video_budget_for(true, 5000, 1920, 1088), 5000, "the setting wins");
     }
 
     #[test]

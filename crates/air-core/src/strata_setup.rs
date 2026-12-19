@@ -596,7 +596,7 @@ fn is_pending(paths: &Paths, root: &Path) -> bool {
 
 /// built = the engine and the video reader exist and no compile was left half done
 fn is_built(cfg: &StrataCfg, paths: &Paths, root: Option<&Path>) -> bool {
-    root.is_some_and(|r| !is_pending(paths, r) && vision_on_gpu(r)) && strata::locate(cfg, paths).is_ok_and(|i| !cfg.qwen4 || i.engine_q4.is_some())
+    root.is_some_and(|r| !is_pending(paths, r) && vision_on_gpu(r)) && strata::locate(cfg, paths).is_ok_and(|i| (!cfg.qwen4 || i.engine_q4.is_some()) && (!cfg.gemma || i.engine_gemma.is_some()))
 }
 
 /// Whether `build-vision` is the GPU reader: configured with `STRATA_VISION_CUDA=ON` and linked to the CUDA runtime.
