@@ -35,11 +35,13 @@ if [ -z "${STRATA_ROOT:-}" ]; then
 fi
 
 bin="${CARGO_TARGET_DIR:-target}/release/autumn-air"
-quiet=--quiet
 if [ ! -x "$bin" ]; then
     echo "run.sh: building Autumn Air for the first time, this takes a few minutes..." >&2
-    quiet=
+else
+    # cargo says what it is doing (compiling what changed; "Blocking waiting for file lock" when another cargo,
+    # an editor's rust-analyzer for example, holds this folder): a silent build looks like a hang
+    echo "run.sh: checking for changes (a rebuild after an update takes under a minute)..." >&2
 fi
-cargo build --release -p autumn-air $quiet
+cargo build --release -p autumn-air
 
 exec "$bin" "$@"
