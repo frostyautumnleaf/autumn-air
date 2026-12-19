@@ -198,7 +198,7 @@ pub fn publish(shared: &CaptureShared, feed: &Feed, clock: &Clock, src: &[u8], w
     // core for pictures nobody reads, so only as many are made as a step can use.
     let (tw0, th0) = target_size(w, h, cfg.max_side);
     let usable = air_core::agent::video_budget_for(cfg.gemma, cfg.token_budget, tw0, th0) / air_core::agent::group_tokens_for(cfg.gemma, tw0, th0).max(1) * 2;
-    let want_fps = (usable as f32 / 2.0).clamp(4.0, cfg.fps.max(1) as f32);
+    let want_fps = encode_rate(usable, cfg.fps);
     let last = f64::from_bits(shared.last_encode.load(std::sync::atomic::Ordering::Relaxed));
     if t - last < 0.9 / want_fps as f64 {
         return;
@@ -207,6 +207,31 @@ pub fn publish(shared: &CaptureShared, feed: &Feed, clock: &Clock, src: &[u8], w
     if let Some((jpeg, tw, th)) = encode(src, w, h, stride, rgb_order, cfg) {
         feed.push(Frame { t, w: tw, h: th, jpeg });
         shared.frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// frames a second worth turning into JPEGs: what a step can use, at least 4 and at most the setting (a setting below 4 is the ceiling:
+/// `clamp` panics when its minimum is above its maximum)
+fn encode_rate(usable_frames: u32, fps_setting: u32) -> f32 {
+    let top = fps_setting.max(1) as f32;
+    (usable_frames as f32 / 2.0).clamp(4.0f32.min(top), top)
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::encode_rate;
+
+    #[test]
+    fn a_low_fps_setting_does_not_panic() {
+        for fps in [1, 2, 3, 4, 5, 24, 60] {
+            for usable in [0, 2, 4, 12, 100] {
+                let r = encode_rate(usable, fps);
+                assert!(r <= fps as f32 && r >= 1.0f32.min(fps as f32), "{usable} frames, {fps} fps -> {r}");
+            }
+        }
+        assert_eq!(encode_rate(4, 2), 2.0);
+        assert_eq!(encode_rate(4, 24), 4.0);
+        assert_eq!(encode_rate(30, 24), 15.0);
     }
 }
 
