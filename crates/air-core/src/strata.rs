@@ -296,13 +296,20 @@ fn prepare_gemma(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
     let name = format!("autumn-air-{safe}").to_lowercase();
     let cards = pick_cards(&cfg.gpu, cfg.headless, &if matches!(cfg.gpu, Gpus::Many(_) | Gpus::One(_)) { vec![] } else { cards() });
     let card = cards.first().copied().unwrap_or(0);
-    if cards.len() > 1 {
-        log::info!("Gemma 4 runs on one card: using card {card} of {}", cards.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
+    // the first card reads the prompt and writes the answer; the others each hold a copy of the picture tower and encode pictures (a step brings four)
+    let helpers: Vec<u32> = cards.iter().skip(1).copied().collect();
+    if !helpers.is_empty() {
+        log::info!("Gemma 4: card {card} runs the model, card(s) {} encode the pictures", helpers.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
     }
     let mut args: Vec<String> = vec![
         "--model".into(), model.path.to_string_lossy().to_string(), "--ctx".into(), cfg.context.to_string(),
         "--mmproj".into(), mmproj.to_string_lossy().to_string(), "--gpu".into(), card.to_string(),
     ];
+    // a prompt is read in chunks of 2048 tokens (the engine's default is 256): the tensor-core products need wide batches (an agent step is ~1800 tokens)
+    args.extend(["--chunk".to_string(), "2048".to_string()]);
+    if !helpers.is_empty() {
+        args.extend(["--vision-gpus".to_string(), helpers.iter().map(u32::to_string).collect::<Vec<_>>().join(",")]);
+    }
     if let Some(l) = &cfg.lora {
         args.extend(["--lora".to_string(), l.to_string_lossy().to_string()]);
     }
