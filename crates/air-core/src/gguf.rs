@@ -233,3 +233,16 @@ mod shard_tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 }
+
+/// Whether the model file carries its own draft layer (MTP): the tensors `blk.N.nextn.*` are named in the header at the
+/// start of the file (the first shard of a split model).
+pub fn has_embedded_mtp(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut head = Vec::new();
+    // tensor names sit in the header, a few MiB at most
+    if file.take(64 << 20).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    head.windows(11).any(|w| w == b".nextn.enor") || head.windows(12).any(|w| w == b".nextn.eh_pr")
+}

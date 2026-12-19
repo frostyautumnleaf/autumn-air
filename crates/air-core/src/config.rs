@@ -76,6 +76,8 @@ pub struct StrataCfg {
     /// how many prompt tokens the engine reads at a time: `auto` or a number (2048, 4096, 8192). Bigger is faster
     /// when the model's experts do not all fit on the cards (they are streamed once per chunk) and costs memory
     pub prefill: String,
+    /// Qwen4: how many words the model's own draft layer (MTP) guesses ahead; 0 = no drafting
+    pub draft: u32,
     /// more engine arguments, as in a Strata run config (`args = ["--pipeline-windows", "2"]`)
     pub args: Vec<String>,
     /// more environment variables for the engine (`[strata.env]` `STRATA_SPLIT_OWN = "1"`)
@@ -174,7 +176,7 @@ impl Default for VideoCfg {
 }
 impl Default for StrataCfg {
     fn default() -> Self {
-        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: Gpus::auto(), prefill: "auto".into(), args: vec![], env: Default::default(), headless: false, qwen4: false }
+        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: Gpus::auto(), prefill: "auto".into(), draft: 4, args: vec![], env: Default::default(), headless: false, qwen4: false }
     }
 }
 impl Default for SpeechCfg {

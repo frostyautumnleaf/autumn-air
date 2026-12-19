@@ -199,6 +199,36 @@ fn prepare_qwen4(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
         let code = format!("import sys; sys.path.insert(0, {:?}); from strata_control import qwen4_family as q; q.write_uniform_profile(sys.argv[1])", ins.root.join("terminal"));
         tool(ins, paths, "the expert profile tool", &["-c".as_ref(), code.as_ref(), profile.as_os_str()])?;
     }
+    // the model's own draft layer (MTP), made into the runtime the engine reads; without it the model runs plain
+    let mut mtp = None;
+    if cfg.draft > 0 && crate::gguf::has_embedded_mtp(&model.path) {
+        let rt = root.join("mtp-rt");
+        if !rt.join("dense.bin").exists() {
+            log::info!("making the draft layer (MTP) of {safe} from the model file");
+            let part = root.join("mtp-rt.part");
+            let _ = std::fs::remove_dir_all(&part);
+            let made = tool(ins, paths, "the draft layer tool", &["terminal/tools/qwen4_mtp_rt.py".as_ref(), "--gguf".as_ref(), model.path.as_os_str(), "--out".as_ref(), part.as_os_str(), "--experts".as_ref(), "native".as_ref()]);
+            match made {
+                Ok(()) if part.join("dense.bin").exists() => {
+                    // the draft layer guesses among a subset of the words; Strata ships one
+                    let vocab = ins.root.join("terminal/data/draft_vocab.bin");
+                    if vocab.exists() {
+                        let _ = std::fs::copy(&vocab, part.join("draft_vocab.bin"));
+                    }
+                    let _ = std::fs::remove_dir_all(&rt);
+                    if let Err(e) = std::fs::rename(&part, &rt) {
+                        log::warn!("could not put the draft layer in place: {e}");
+                    }
+                }
+                Ok(()) => log::warn!("the draft layer was not written; the model runs without MTP"),
+                Err(e) => log::warn!("{e}; the model runs without MTP"),
+            }
+            let _ = std::fs::remove_dir_all(&part);
+        }
+        if rt.join("dense.bin").exists() {
+            mtp = Some(rt);
+        }
+    }
     let mmproj = model.mmproj.clone().ok_or("this model has no vision file (mmproj*.gguf) next to it: Autumn Air needs a model that reads video")?;
     let name = format!("autumn-air-{safe}").to_lowercase();
     let cards = pick_cards(&cfg.gpu, cfg.headless, &if matches!(cfg.gpu, Gpus::Many(_) | Gpus::One(_)) { vec![] } else { cards() });
@@ -224,6 +254,14 @@ fn prepare_qwen4(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
     if cards.len() > 1 {
         run["layer_split"] = json!("auto");
     }
+    if let Some(rt) = &mtp {
+        // the server turns these into `--mtp <runtime> --spec K` for the engine
+        run["qwen4_mtp"] = json!(rt);
+        run["qwen4_mtp_mode"] = json!("on");
+        run["qwen4_mtp_spec"] = json!(cfg.draft);
+        run["drafting"] = json!("off");
+        log::info!("MTP drafting on: {} words guessed ahead", cfg.draft);
+    }
     let dir = paths.strata().join("run");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join(format!("{safe}.json"));
@@ -245,13 +283,14 @@ impl Backend {
         cmd.args(["serve", "--profile"]).arg(run).args(["--port", &cfg.port.to_string(), "--host", "127.0.0.1"])
             .env("STRATA_PYTHON", &ins.python)
             .env("STRATA_HOME", paths.strata().join("home"))
-            // the agent's cache: snapshots at named prompt positions, and few periodic ones
-            .env("STRATA_Q36_ANCHORS", "4")
-            .env("STRATA_Q36_CKPT_N", "2")
             .current_dir(&ins.root)
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log2));
+        if !cfg.qwen4 {
+            // the Qwen3.5 agent cache: snapshots at named prompt positions, and few periodic ones (the Qwen4 engine has no use for them)
+            cmd.env("STRATA_Q36_ANCHORS", "4").env("STRATA_Q36_CKPT_N", "2");
+        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
