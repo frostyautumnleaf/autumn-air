@@ -134,6 +134,7 @@ impl App {
         director.text_cps = cfg.agent.text_cps;
         director.type_cps = cfg.agent.type_cps;
         let mut stage = Stage::new(fonts.clone(), &cfg.cursor, size);
+        stage.blue = cfg.theme == "blue";
         stage.text_frame = cfg.agent.text_frame;
         let setup = Setup::new(&paths, &cfg.strata);
         if opts.backend.is_none() && setup.snapshot().state == SetupState::Installed {
@@ -402,6 +403,7 @@ impl App {
                 }
                 self.ui.set_companion(&self.cfg.companion);
                 self.stage.cursor_id = self.cfg.cursor.clone();
+                self.stage.blue = self.cfg.theme == "blue";
                 self.stage.text_frame = self.cfg.agent.text_frame;
                 self.stage.invalidate();
                 self.director.text_cps = self.cfg.agent.text_cps;

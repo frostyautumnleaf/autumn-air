@@ -69,7 +69,8 @@ License, bundled in `crates/air-stage/assets/fonts`); a system font fills in cha
 
 **Colours**: Settings > Look > Colours switches every window between Autumn (amber on bark, the default) and Blue (the same
 art with red and blue swapped; red things such as Stop stay red). It shows at once in the settings window and is kept
-in `theme = "autumn"` or `"blue"` in `config.toml`. The agent's own cursor and drawings keep their colours.
+in `theme = "autumn"` or `"blue"` in `config.toml`. The agent's cursor (with its trail, click ripples and quill) follows the theme;
+what it draws and writes on the screen keeps the colours the agent chose.
 
 **Settings** has six tabs in a sidebar (Look, Model, Video, Voice, Agent, Backend), each setting with a hint under its name;
 a dot on Backend and a card in the sidebar tell when Strata has new changes or is installing. What they hold: companion (Mistral, Drift), the agent's cursor (Leaflet, Pumpkin), AI model, screen, video

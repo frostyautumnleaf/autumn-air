@@ -27,6 +27,7 @@ fn main() {
     let mut world = World::default();
     let mut stage = Stage::new(fonts.clone(), "leaflet", (w, h));
     stage.text_frame = std::env::var("PREVIEW_FRAME").is_ok();
+    stage.blue = std::env::var("PREVIEW_BLUE").is_ok();
     d.park((900.0, 500.0));
     let calls = vec![
         ("draw", json!({"drawing": "ring", "points": [{"x": 520, "y": 380}, {"x": 700, "y": 380}, {"x": 700, "y": 520}, {"x": 520, "y": 520}], "closed": true, "color": "red", "thickness": 6})),

@@ -104,6 +104,8 @@ pub struct Stage {
     pub cursor_id: String,
     /// draw a background and an outline behind the agent's text boxes
     pub text_frame: bool,
+    /// the blue colours: the agent's cursor, its trail and its ripples have red and blue swapped
+    pub blue: bool,
     last: Snapshot,
     pub size: (f32, f32),
     /// the next `damage` reports the whole screen
@@ -122,7 +124,7 @@ fn q(v: f32) -> i64 {
 
 impl Stage {
     pub fn new(fonts: Rc<Fonts>, cursor_id: &str, size: (f32, f32)) -> Stage {
-        Stage { fonts, art: CursorArt::default(), cursor_id: cursor_id.to_string(), text_frame: false, last: Snapshot::default(), size, all: false }
+        Stage { fonts, art: CursorArt::default(), cursor_id: cursor_id.to_string(), text_frame: false, blue: false, last: Snapshot::default(), size, all: false }
     }
 
     fn text_layout(&self, t: &TextBox, unit: f32) -> (Vec<(usize, String)>, f32, f32) {
@@ -353,7 +355,9 @@ impl Stage {
 
     fn draw_cursor(&self, out: &mut Pixmap, d: &Director, scale: f32, tf: Transform) {
         let c = &d.cursor;
-        let acc = accent(&self.cursor_id);
+        let swap = |c: [u8; 3]| if self.blue { [c[2], c[1], c[0]] } else { c };
+        let acc = swap(accent(&self.cursor_id));
+        let fade = swap([161, 50, 36]);
         // the trail: a ribbon that thins and fades with age
         let n = c.trail.len();
         if n >= 2 {
@@ -369,7 +373,7 @@ impl Stage {
                 pb.move_to(w[0].0 .0, w[0].0 .1);
                 pb.line_to(w[1].0 .0, w[1].0 .1);
                 if let Some(p) = pb.finish() {
-                    let col = [(acc[0] as f32 * life + 161.0 * (1.0 - life)) as u8, (acc[1] as f32 * life + 50.0 * (1.0 - life)) as u8, (acc[2] as f32 * life + 36.0 * (1.0 - life)) as u8, (life * life * 200.0) as u8];
+                    let col = [(acc[0] as f32 * life + fade[0] as f32 * (1.0 - life)) as u8, (acc[1] as f32 * life + fade[1] as f32 * (1.0 - life)) as u8, (acc[2] as f32 * life + fade[2] as f32 * (1.0 - life)) as u8, (life * life * 200.0) as u8];
                     out.stroke_path(&p, &paint(col), &sk::Stroke { width, line_cap: LineCap::Round, ..Default::default() }, tf, None);
                 }
             }
@@ -401,7 +405,18 @@ impl Stage {
         if let Some(pm) = self.art.get(id, state, px) {
             let hs = hotspot(id);
             let (tx, ty) = (tf.tx + (c.pos.0 - hs.0 * k) * scale, tf.ty + (c.pos.1 - hs.1 * k) * scale);
-            out.draw_pixmap(tx.round() as i32, ty.round() as i32, Pixmap::as_ref(&pm), &sk::PixmapPaint::default(), Transform::identity(), None);
+            let blue_pm;
+            let pm = if self.blue {
+                let mut m = Pixmap::clone(&pm);
+                for px in m.data_mut().chunks_exact_mut(4) {
+                    px.swap(0, 2);
+                }
+                blue_pm = m;
+                &blue_pm
+            } else {
+                &*pm
+            };
+            out.draw_pixmap(tx.round() as i32, ty.round() as i32, Pixmap::as_ref(pm), &sk::PixmapPaint::default(), Transform::identity(), None);
         }
     }
 }
