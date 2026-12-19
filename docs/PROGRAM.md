@@ -87,7 +87,7 @@ A PC with a strong graphics card can do the thinking for a weaker one. Only the 
 keyboard and the pointer stay on the PC you sit at. It captures its own screen, sends the video with every request,
 and does what the model's answer says (click, type, draw), exactly as when the model runs locally.
 
-**On the strong PC** (any Linux PC with strata-autumn-edition installed and a model, no desktop needed):
+**On the strong PC** (a Linux PC with an NVIDIA card, the CUDA toolkit, git, cmake and a model; no desktop needed):
 
 ```sh
 autumn-air --server                 # the model of the settings, or the first usable model found
@@ -95,7 +95,11 @@ autumn-air --server --model FILE    # a particular model
 autumn-air --server --port 19000    # another port than 18766
 ```
 
-It starts Strata like Start does (same settings: context size, KV cache type, GPU), logs the progress and then
+If strata-autumn-edition is not there yet, the server installs it first, with no button to press: it downloads it
+into `strata-autumn-edition` in the Autumn Air folder (`~/.config/autumn_air`, or the folder of `--home`) and compiles
+the engine and the video reader for the card, the same as Settings > Backend > Install, logging the progress (about
+five minutes the first time; the next start skips it). A copy that is already installed and built is used as it is.
+It then starts Strata like Start does (same settings: context size, KV cache type, GPU), logs the progress and then
 "ready. On another PC, press Connect and type 192.168.1.20". Stop it with Ctrl-C; that also stops Strata.
 
 **On the other PC**: the menu has a **Connect to a server** button. Type the address of the server PC (`192.168.1.20`,

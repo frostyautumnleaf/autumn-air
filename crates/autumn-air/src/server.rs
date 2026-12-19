@@ -15,6 +15,7 @@ use air_core::config::Config;
 use air_core::gguf::{self, ModelInfo};
 use air_core::lan::{self, DEFAULT_PORT, Info, PROTOCOL, is_lan};
 use air_core::paths::Paths;
+use air_core::strata_setup::{Op, Setup, State};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -237,12 +238,53 @@ fn host_port(base: &str) -> Result<SocketAddr, String> {
     hp.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or_else(|| format!("cannot find the backend at {base}"))
 }
 
+/// Strata is installed and built, or it is made so now: downloaded into the Autumn Air folder (the default
+/// config directory) and compiled, the same as Settings > Backend > Install, with the progress in the log.
+fn ensure_strata(cfg: &Config, paths: &Paths, signalled: &AtomicBool) -> Result<(), String> {
+    let setup = Setup::new(paths, &cfg.strata);
+    if matches!(setup.snapshot().state, State::Installed | State::UpToDate | State::UpdateAvailable(_)) {
+        return Ok(());
+    }
+    log::info!("server: strata-autumn-edition is not {} yet; installing it into {} (this takes a while: it compiles the engine for your graphics card)", if setup.snapshot().state == State::NotInstalled { "installed" } else { "built" }, paths.root.join(air_core::strata_setup::FOLDER).display());
+    setup.start(Op::Install, &cfg.strata, false);
+    let (mut step, mut shown) = (String::new(), -1i32);
+    let mut last_line = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        if signalled.load(Ordering::Relaxed) {
+            setup.shutdown();
+            return Err("stopped while installing strata-autumn-edition".into());
+        }
+        let snap = setup.snapshot();
+        match snap.state {
+            State::Working(_) | State::Checking => {
+                let pct = (snap.progress * 100.0) as i32 / 5 * 5;
+                if snap.step != step || pct != shown || last_line.elapsed() > Duration::from_secs(60) {
+                    log::info!("server: installing strata-autumn-edition, {} ({pct}%, {:.0} s): {}", snap.step, snap.secs, snap.detail);
+                    (step, shown, last_line) = (snap.step, pct, Instant::now());
+                }
+            }
+            State::Failed(_) => return Err(format!("could not install strata-autumn-edition: {}", snap.detail)),
+            _ => {
+                if snap.detail == "cancelled" {
+                    return Err("the install of strata-autumn-edition was cancelled".into());
+                }
+                log::info!("server: strata-autumn-edition installed ({})", snap.version);
+                return Ok(());
+            }
+        }
+    }
+}
+
 pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static AtomicBool) -> Result<(), String> {
     if let Some(m) = &opts.model {
         cfg.model.path = Some(m.clone());
     }
     let port = opts.port.unwrap_or(DEFAULT_PORT);
     let model = if opts.backend.is_some() { None } else { Some(choose_model(&cfg, &paths)?) };
+    if opts.backend.is_none() {
+        ensure_strata(&cfg, &paths, signalled)?;
+    }
     let label = model.as_ref().map(|m| m.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()).unwrap_or_default();
     log::info!("server: starting {} (context {}, KV {})", if label.is_empty() { "the backend that is already running".into() } else { label.clone() }, cfg.strata.context, cfg.strata.kv);
 
