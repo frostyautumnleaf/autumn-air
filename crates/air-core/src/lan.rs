@@ -116,6 +116,9 @@ pub struct Info {
     /// the model is a Gemma 4: it reads each frame as a picture, so the client sends a few frames a step, not a dozen (an older server says false)
     #[serde(default)]
     pub gemma: bool,
+    /// frames the client may send in one step (0: its own default)
+    #[serde(default)]
+    pub frames: u32,
 }
 
 /// The settings of a server that a client may change (`GET` and `POST /autumn/settings`). They are the server's own: its model,
@@ -138,6 +141,8 @@ pub struct ServerSettings {
     pub draft: u32,
     /// how the model is cut over several cards: `auto` or `17,34`
     pub layer_split: String,
+    /// frames the client sends per step, an even number; 0 = automatic. A slow server answers faster with fewer
+    pub frames: u32,
 }
 
 /// something the server can be told to use: a model or an adapter on its disk
@@ -188,6 +193,9 @@ impl ServerSettings {
         if self.draft > 16 {
             return Err("draft words: use 0 to 16".into());
         }
+        if self.frames > 64 || self.frames % 2 == 1 {
+            return Err(format!("frames per step {}: use 0 (automatic) or an even number up to 64", self.frames));
+        }
         let split = self.layer_split.trim();
         if split != "auto" && (split.is_empty() || !split.split(',').all(|n| n.trim().parse::<u32>().is_ok())) {
             return Err(format!("layer split \"{split}\": use auto or the first layer of each later card, like 17,34"));
@@ -227,6 +235,8 @@ mod tests {
         assert!(ServerSettings { context: 10, ..ok.clone() }.check().is_err());
         assert!(ServerSettings { prefill: "huge".into(), ..ok.clone() }.check().is_err());
         assert!(ServerSettings { layer_split: "a".into(), ..ok.clone() }.check().is_err());
+        assert!(ServerSettings { frames: 3, ..ok.clone() }.check().is_err());
+        assert!(ServerSettings { frames: 4, ..ok.clone() }.check().is_ok());
         assert!(ServerSettings { prefill: "auto".into(), layer_split: "auto".into(), ..ok }.check().is_ok());
     }
 

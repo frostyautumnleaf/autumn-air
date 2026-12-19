@@ -53,6 +53,9 @@ pub struct VideoCfg {
     /// the most video tokens one step may spend; more frames than that are thinned out. 0 = automatic: six frame
     /// groups of the current size (at least 3200 tokens)
     pub token_budget: u32,
+    /// frames the model reads in one step (an even number); 0 = automatic (six pairs for Qwen, two for Gemma 4). Connected to a server, the server's
+    /// own setting is used unless this one is above 0. Each frame costs the model time, so a slow server does better with fewer
+    pub frames: u32,
     /// set by the program when the chosen model is a Gemma 4: it reads every frame as a picture, so a step takes fewer frames
     #[serde(skip)]
     pub gemma: bool,
@@ -187,7 +190,7 @@ impl Default for ModelCfg {
 }
 impl Default for VideoCfg {
     fn default() -> Self {
-        VideoCfg { fps: 24, max_side: 0, token_budget: 0, gemma: false, jpeg_quality: 70, gpu: true }
+        VideoCfg { fps: 24, max_side: 0, token_budget: 0, frames: 0, gemma: false, jpeg_quality: 70, gpu: true }
     }
 }
 impl Default for StrataCfg {

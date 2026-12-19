@@ -1131,19 +1131,12 @@ impl Ui {
             }
         }
         let y = y0 + 5.0 * ROW_H;
-        setrow(p, x0, right, y, "Prompt chunk", "Prompt tokens read at a time; bigger is faster.", DIM);
-        let chunks = ["auto", "256", "1024", "2048", "4096", "8192"];
-        let names: Vec<String> = chunks.iter().map(|s| s.to_string()).collect();
-        let cur = chunks.iter().position(|c| *c == sd.prefill);
-        if let Some(i) = self.select(p, cx, control(right, y, 200.0, 42.0), 22, &names, cur, &sd.prefill.clone(), pop, h) {
-            sd.prefill = chunks[i].to_string();
-        }
-        let y = y0 + 6.0 * ROW_H;
-        setrow(p, x0, right, y, "Words guessed ahead", "Qwen4 drafting; Gemma 4 uses its drafter file.", DIM);
-        let ds: Vec<String> = (0..=4).map(|d| d.to_string()).collect();
-        let cur = ds.iter().position(|d| d.parse::<u32>().ok() == Some(sd.draft));
-        if let Some(i) = seg(p, cx, right, y + ROW_H / 2.0 - 1.0, &ds, cur) {
-            sd.draft = i as u32;
+        setrow(p, x0, right, y, "Frames per step", "Each frame costs the server time: fewer is faster.", DIM);
+        let fr = [0u32, 2, 4, 6, 8, 12];
+        let names: Vec<String> = fr.iter().map(|f| if *f == 0 { "auto".to_string() } else { f.to_string() }).collect();
+        let cur = fr.iter().position(|f| *f == sd.frames);
+        if let Some(i) = seg(p, cx, right, y + ROW_H / 2.0 - 1.0, &names, cur) {
+            sd.frames = fr[i];
         }
         self.sdraft = Some(sd);
     }
@@ -1151,7 +1144,6 @@ impl Ui {
     /// the Backend tab while connected: what the server is doing, and the restart
     #[allow(clippy::too_many_arguments)]
     fn draw_server_pane(&mut self, p: &mut P, cx: &Cx, input: &UiInput, x0: f32, right: f32, y0: f32, h: f32, pop: &mut Option<Pop>, ev: &mut Vec<UiEvent>) {
-        let _ = (h, &pop);
         let pane = self.choices.server.clone().unwrap_or_default();
         let view = pane.view.clone().unwrap_or_default();
         let (status, tint) = match (view.status.as_str(), pane.view.is_some()) {
@@ -1200,10 +1192,25 @@ impl Ui {
                     sd.layer_split = v;
                 }
             }
+            let y = y + ROW_H;
+            setrow(p, x0, right, y, "Prompt chunk", "Prompt tokens read at a time; bigger is faster.", DIM);
+            let chunks = ["auto", "256", "1024", "2048", "4096", "8192"];
+            let names: Vec<String> = chunks.iter().map(|s| s.to_string()).collect();
+            let cur = chunks.iter().position(|c| *c == sd.prefill);
+            if let Some(i) = self.select(p, cx, control(right, y, 200.0, 42.0), 22, &names, cur, &sd.prefill.clone(), pop, h) {
+                sd.prefill = chunks[i].to_string();
+            }
+            let y = y + ROW_H;
+            setrow(p, x0, right, y, "Words guessed ahead", "Qwen4 drafting; Gemma 4 uses its drafter file.", DIM);
+            let ds: Vec<String> = (0..=4).map(|d| d.to_string()).collect();
+            let cur = ds.iter().position(|d| d.parse::<u32>().ok() == Some(sd.draft));
+            if let Some(i) = seg(p, cx, right, y + ROW_H / 2.0 - 1.0, &ds, cur) {
+                sd.draft = i as u32;
+            }
             self.sdraft = Some(sd);
         }
         // the cards the server has
-        let mut yy = y + ROW_H + 26.0;
+        let mut yy = y + 3.0 * ROW_H + 26.0;
         if !view.cards.is_empty() {
             p.text(x0, yy, "Graphics cards on the server", 13.5, CREAM, 2);
             for c in &view.cards {

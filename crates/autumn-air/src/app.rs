@@ -107,6 +107,8 @@ pub struct App {
     remote: Option<String>,
     /// the settings of the server this program is connected to (shown in Settings in place of this PC's model and backend)
     srv: Srv,
+    /// frames a step the server asks for (0: the program's own default); only while connected to one
+    remote_frames: u32,
     /// centre of the companion's window on the monitor
     center: (f32, f32),
     auto_started: bool,
@@ -190,6 +192,7 @@ impl App {
             info: RunInfo::default(),
             remote: None,
             srv: Srv::default(),
+            remote_frames: 0,
             center: (size.0 / 2.0, size.1 / 2.0),
             auto_started: false,
             was_hidden: false,
@@ -294,6 +297,7 @@ impl App {
         self.ui.screen = Screen::Menu;
         self.info = RunInfo::default();
         self.remote = None;
+        self.remote_frames = 0;
     }
 
     fn begin_run(&mut self, backend: Option<Backend>, base: String, model_name: String, context: Option<u32>, server: Option<String>) {
@@ -339,6 +343,7 @@ impl App {
         // the mind
         let screens = Arc::new(Screens::new(self.ui.choices.outputs.clone(), &self.mon.name));
         let mut run_cfg = self.cfg.clone();
+        run_cfg.video.token_budget = self.video_budget();
         // another PC's model: it decides how much context there is
         if let Some(c) = context {
             run_cfg.strata.context = c;
@@ -366,9 +371,23 @@ impl App {
         self.ui.screen = Screen::Running;
     }
 
+    /// The most video tokens a step may spend: the setting, else (frames per step set here or by the server) that many frames of the size the
+    /// model will see, else 0 (automatic). A slow server asks for few frames, because every frame costs it time.
+    fn video_budget(&self) -> u32 {
+        if self.cfg.video.token_budget > 0 {
+            return self.cfg.video.token_budget;
+        }
+        let frames = if self.cfg.video.frames > 0 { self.cfg.video.frames } else { self.remote_frames };
+        if frames == 0 {
+            return 0;
+        }
+        let (tw, th) = air_desktop::frames::target_size(self.mon.size.0 as u32, self.mon.size.1 as u32, self.cfg.video.max_side);
+        air_core::agent::group_tokens_for(self.cfg.video.gemma, tw, th) * (frames / 2).max(1)
+    }
+
     /// Start watching the monitor the agent is on.
     fn open_capture(&mut self, notes: &mut Vec<String>) -> Option<CaptureHandle> {
-        let enc = EncodeCfg { max_side: self.cfg.video.max_side, quality: self.cfg.video.jpeg_quality, token_budget: self.cfg.video.token_budget, gemma: self.cfg.video.gemma, fps: self.cfg.video.fps, gpu: self.cfg.video.gpu };
+        let enc = EncodeCfg { max_side: self.cfg.video.max_side, quality: self.cfg.video.jpeg_quality, token_budget: self.video_budget(), gemma: self.cfg.video.gemma, fps: self.cfg.video.fps, gpu: self.cfg.video.gpu };
         // one saved answer of the sharing dialog for each monitor (the dialog is about one screen)
         let safe: String = self.mon.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
         let token = self.paths.state().join(format!("screencast_token_{safe}"));
@@ -583,7 +602,8 @@ impl App {
                         *text = t;
                     }
                 }
-                Launch::Ready { backend, base, model, context, server, gemma } => {
+                Launch::Ready { backend, base, model, context, server, gemma, frames } => {
+                    self.remote_frames = frames;
                     // a server's model is not in this PC's settings: it says itself whether it reads pictures (Gemma 4) or video
                     if let Some(g) = gemma {
                         self.cfg.video.gemma = g;

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 pub enum Launch {
     Progress(String),
     /// `context` and `server` are set when the backend is another PC's (the Connect button)
-    Ready { backend: Option<Backend>, base: String, model: String, context: Option<u32>, server: Option<String>, gemma: Option<bool> },
+    Ready { backend: Option<Backend>, base: String, model: String, context: Option<u32>, server: Option<String>, gemma: Option<bool>, frames: u32 },
     Failed(String),
 }
 
@@ -48,7 +48,7 @@ pub fn run(cfg: Config, paths: Paths, model: Option<ModelInfo>, external: Option
             std::thread::sleep(Duration::from_millis(400));
         }
         let name = ureq::get(format!("{base}/v1/models")).call().ok().and_then(|mut r| r.body_mut().read_json::<serde_json::Value>().ok()).and_then(|v| v["data"][0]["id"].as_str().map(str::to_string)).unwrap_or_else(|| "model".into());
-        return send(Launch::Ready { backend: None, base, model: name, context: None, server: None, gemma: None });
+        return send(Launch::Ready { backend: None, base, model: name, context: None, server: None, gemma: None, frames: 0 });
     }
     let Some(model) = model else { return send(Launch::Failed("no model is chosen".into())) };
     let ins = match strata::locate(&cfg.strata, &paths) {
@@ -88,7 +88,7 @@ pub fn run(cfg: Config, paths: Paths, model: Option<ModelInfo>, external: Option
         std::thread::sleep(Duration::from_millis(400));
     }
     let base = be.base.clone();
-    send(Launch::Ready { backend: Some(be), base, model: name, context: None, server: None, gemma: None });
+    send(Launch::Ready { backend: Some(be), base, model: name, context: None, server: None, gemma: None, frames: 0 });
 }
 
 #[cfg(feature = "desktop")]
@@ -185,7 +185,7 @@ pub fn remote(address: String, cancel: Arc<AtomicBool>, prior: Vec<JoinHandle<()
     if cancel.load(Ordering::Relaxed) {
         return release(&server);
     }
-    send(Launch::Ready { backend: None, base: format!("http://{server}"), model: info.model, context: Some(info.context), server: Some(server), gemma: Some(info.gemma) });
+    send(Launch::Ready { backend: None, base: format!("http://{server}"), model: info.model, context: Some(info.context), server: Some(server), gemma: Some(info.gemma), frames: info.frames });
 }
 
 #[cfg(all(test, feature = "desktop"))]

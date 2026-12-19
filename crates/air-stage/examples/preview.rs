@@ -191,7 +191,7 @@ fn main() {
     {
         use air_core::lan::{ServerCard, ServerChoice, ServerSettings, ServerView};
         use air_stage::ui::ServerPane;
-        let sd = ServerSettings { model: "/mnt/servers/ai_models/unsloth_ud/Gemma-4-E4B-it/gemma-4-E4B-it-UD-Q8_K_XL.gguf".into(), lora: "/mnt/servers/ai/runs/gemma-e4b/lora/adapter.gguf".into(), context: 32768, kv: "fp16".into(), gpus: "0,1,2".into(), prefill: "auto".into(), draft: 3, layer_split: "auto".into() };
+        let sd = ServerSettings { model: "/mnt/servers/ai_models/unsloth_ud/Gemma-4-E4B-it/gemma-4-E4B-it-UD-Q8_K_XL.gguf".into(), lora: "/mnt/servers/ai/runs/gemma-e4b/lora/adapter.gguf".into(), context: 32768, kv: "fp16".into(), gpus: "0,1,2".into(), prefill: "auto".into(), draft: 3, layer_split: "auto".into(), frames: 4 };
         let mut view = ServerView {
             settings: sd.clone(),
             running: sd.clone(),
