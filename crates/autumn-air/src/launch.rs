@@ -187,3 +187,20 @@ pub fn remote(address: String, cancel: Arc<AtomicBool>, prior: Vec<JoinHandle<()
     }
     send(Launch::Ready { backend: None, base: format!("http://{server}"), model: info.model, context: Some(info.context), server: Some(server) });
 }
+
+#[cfg(all(test, feature = "desktop"))]
+mod tests {
+    use super::*;
+
+    /// against a real server: `AUTUMN_AIR_TEST_SERVER=192.168.1.20:18766 cargo test -p autumn-air server_call -- --ignored --nocapture`
+    /// (it only looks: the settings are not changed)
+    #[test]
+    #[ignore]
+    fn server_call_looks_at_a_server() {
+        let addr = std::env::var("AUTUMN_AIR_TEST_SERVER").expect("AUTUMN_AIR_TEST_SERVER");
+        let v = server_call(&addr, vec![ServerOp::Look]).unwrap();
+        println!("{} model(s), {} adapter(s), {} card(s), status {}, running {:?}", v.models.len(), v.loras.len(), v.cards.len(), v.status, v.running.model);
+        assert_eq!(v.status, "ready");
+        assert!(!v.running.model.is_empty());
+    }
+}
