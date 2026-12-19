@@ -204,9 +204,7 @@ fn prepare_qwen4(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
     let cards = pick_cards(&cfg.gpu, cfg.headless, &if matches!(cfg.gpu, Gpus::Many(_) | Gpus::One(_)) { vec![] } else { cards() });
     log::info!("graphics cards for Strata: {}{}", cards.iter().map(u32::to_string).collect::<Vec<_>>().join(", "), if cards.len() > 1 { " (the model is split over them)" } else { "" });
     let args: Vec<String> = [vec!["--pack".to_string(), pack.to_string_lossy().to_string(), "--native".into(), model.path.to_string_lossy().to_string(), "--expert-profile".into(), profile.to_string_lossy().to_string(), "--expert-cache".into(), "auto".into(), "--prefill".into(), if cfg.prefill == "auto" { "4096".into() } else { cfg.prefill.clone() },
-                 "--max-context".into(), cfg.context.to_string(), "--kv".into(), cfg.kv.clone(), "--spec".into(), "2".into(), "--vram-reserve-mib".into(), "597".into(),
-                 // what Autumn Natter runs this model with (measured on three RTX 3060: the engine reads a prompt about 1.5x faster)
-                 "--ple-io".into(), "direct".into(), "--prompt-cache".into(), "32".into(), "--conversation-cache-mib".into(), "8192".into(), "--vision".into()], cfg.args.clone()].concat();
+                 "--max-context".into(), cfg.context.to_string(), "--kv".into(), cfg.kv.clone(), "--spec".into(), "2".into(), "--vram-reserve-mib".into(), "512".into(), "--vision".into()], cfg.args.clone()].concat();
     let mut env = cfg.env.clone();
     env.entry("STRATA_NO_ARENA_THP".to_string()).or_insert_with(|| "1".to_string());
     let mut run = json!({
