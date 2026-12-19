@@ -60,8 +60,10 @@ pub struct EncodeCfg {
     pub quality: u8,
     /// the settings' video token budget (0 = automatic) and frame rate: they say how many frames can be used
     pub token_budget: u32,
-    /// the model is a Gemma 4 (it reads each frame as a picture): fewer frames are useful
-    pub gemma: bool,
+    /// how the model reads frames (Qwen: video; Gemma 4 and Muse-Glimmer: each frame a picture): fewer frames are useful for a picture reader
+    pub reader: air_core::agent::Reader,
+    /// screenshots, not video: the frames are sized the way Autumn Natter sizes its screenshots (`agent::shot_size`) and a step uses only the newest
+    pub shots: bool,
     pub fps: u32,
     /// make the frames on the graphics card (the CPU does it when there is none)
     pub gpu: bool,
@@ -70,6 +72,14 @@ pub struct EncodeCfg {
 /// The size the model sees for a screen. `max_side` 0 (or more than the screen has) is the screen's own size;
 /// a smaller one scales the screen down with both sides a multiple of 32.
 pub fn target_size(w: u32, h: u32, max_side: u32) -> (u32, u32) {
+    target_size_for(w, h, max_side, false, air_core::agent::Reader::Video)
+}
+
+/// The size a frame is made at: for screenshots the size a computer-use tool gives them (whole cells of the model, 1008 pixels at most), else `target_size`'s.
+pub fn target_size_for(w: u32, h: u32, max_side: u32, shots: bool, reader: air_core::agent::Reader) -> (u32, u32) {
+    if shots {
+        return air_core::agent::shot_size(w, h, reader.cell());
+    }
     if max_side == 0 || max_side >= w.max(h) {
         return (w, h);
     }
@@ -80,7 +90,7 @@ pub fn target_size(w: u32, h: u32, max_side: u32) -> (u32, u32) {
 
 /// The same frame made on the CPU (the fallback of the GPU path).
 pub fn encode_cpu(src: &[u8], w: u32, h: u32, stride: u32, rgb_order: bool, cfg: EncodeCfg) -> Option<(Vec<u8>, u32, u32)> {
-    let (tw, th) = target_size(w, h, cfg.max_side);
+    let (tw, th) = target_size_for(w, h, cfg.max_side, cfg.shots, cfg.reader);
     let mut rgb = vec![0u8; (tw * th * 3) as usize];
     let (sx, sy) = (w as f32 / tw as f32, h as f32 / th as f32);
     // a few evenly spread samples in each source block
@@ -150,7 +160,7 @@ pub fn encode(src: &[u8], w: u32, h: u32, stride: u32, rgb_order: bool, cfg: Enc
             };
         }
         if let Slot::Ready(g, fails) = &mut *slot {
-            let (tw, th) = target_size(w, h, cfg.max_side);
+            let (tw, th) = target_size_for(w, h, cfg.max_side, cfg.shots, cfg.reader);
             match g.encode(src, w, h, stride, rgb_order, tw, th, cfg.quality) {
                 Ok(jpeg) => {
                     *fails = 0;
@@ -196,9 +206,10 @@ pub fn publish(shared: &CaptureShared, feed: &Feed, clock: &Clock, src: &[u8], w
     // A step can take at most `video_budget` tokens of frames, however many arrive; at a big screen size that is
     // a dozen frames every few seconds. Turning every one of 24 frames a second into a JPEG would cost a
     // core for pictures nobody reads, so only as many are made as a step can use.
-    let (tw0, th0) = target_size(w, h, cfg.max_side);
-    let usable = air_core::agent::video_budget_for(cfg.gemma, cfg.token_budget, tw0, th0) / air_core::agent::group_tokens_for(cfg.gemma, tw0, th0).max(1) * 2;
-    let want_fps = encode_rate(usable, cfg.fps);
+    let (tw0, th0) = target_size_for(w, h, cfg.max_side, cfg.shots, cfg.reader);
+    let usable = air_core::agent::video_budget_for(cfg.reader, cfg.token_budget, tw0, th0) / air_core::agent::group_tokens_for(cfg.reader, tw0, th0).max(1) * 2;
+    // a screenshot step uses the newest frame only: a couple a second keep it fresh
+    let want_fps = if cfg.shots { SHOT_RATE.min(cfg.fps.max(1) as f32) } else { encode_rate(usable, cfg.fps) };
     let last = f64::from_bits(shared.last_encode.load(std::sync::atomic::Ordering::Relaxed));
     if t - last < 0.9 / want_fps as f64 {
         return;
@@ -209,6 +220,9 @@ pub fn publish(shared: &CaptureShared, feed: &Feed, clock: &Clock, src: &[u8], w
         shared.frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
+
+/// frames a second made while the model is sent screenshots
+const SHOT_RATE: f32 = 2.0;
 
 /// frames a second worth turning into JPEGs: what a step can use, at least 4 and at most the setting (a setting below 4 is the ceiling:
 /// `clamp` panics when its minimum is above its maximum)

@@ -122,7 +122,7 @@ pub fn prepare(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths)
     if model.arch == crate::gguf::QWEN4 {
         return prepare_qwen4(cfg, ins, model, paths);
     }
-    if model.arch == crate::gguf::GEMMA4 {
+    if model.arch == crate::gguf::GEMMA4 || model.arch == crate::gguf::MUSE {
         return prepare_gemma(cfg, ins, model, paths);
     }
     let stem = model.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "model".into());
@@ -169,6 +169,21 @@ pub fn prepare(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths)
     let file = dir.join(format!("{safe}.json"));
     std::fs::write(&file, serde_json::to_string_pretty(&run).unwrap()).map_err(|e| e.to_string())?;
     Ok((file, name))
+}
+
+/// the layers of a model on `n` cards, `--layer-split`'s list: the setting's own numbers when it names them, else the layers shared evenly (the first cards take the rest)
+fn muse_split(layers: u32, n: usize, setting: &str) -> Result<String, String> {
+    let s = setting.trim();
+    if !s.is_empty() && s != "auto" {
+        let parts: Vec<u32> = s.split(',').map(|p| p.trim().parse::<u32>().map_err(|_| format!("the layer split \"{s}\" is not a list of numbers")))
+            .collect::<Result<_, _>>()?;
+        if parts.len() != n || parts.iter().sum::<u32>() != layers {
+            return Err(format!("the layer split {s} must name {n} cards and add up to the model's {layers} layers"));
+        }
+        return Ok(s.replace(' ', ""));
+    }
+    let (base, extra) = (layers / n as u32, (layers % n as u32) as usize);
+    Ok((0..n).map(|i| (base + u32::from(i < extra)).to_string()).collect::<Vec<_>>().join(","))
 }
 
 fn safe_name(model: &ModelInfo) -> String {
@@ -298,16 +313,28 @@ fn prepare_gemma(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
     let safe = safe_name(model);
     let name = format!("autumn-air-{safe}").to_lowercase();
     let cards = pick_cards(&cfg.gpu, cfg.headless, &if matches!(cfg.gpu, Gpus::Many(_) | Gpus::One(_)) { vec![] } else { cards() });
+    let muse = model.arch == crate::gguf::MUSE;
     let card = cards.first().copied().unwrap_or(0);
-    // the first card reads the prompt and writes the answer; the others each hold a copy of the picture tower and encode pictures (a step brings four)
-    let helpers: Vec<u32> = cards.iter().skip(1).copied().collect();
+    // Gemma 4: the first card reads the prompt and writes the answer; the others each hold a copy of the picture tower and encode pictures (a step brings four).
+    // Muse-Glimmer (a 28B dense model, 15.7 GB): the layers are split over the cards, and the last card (when there are three or more) holds the picture tower (3.9 GB) alone.
+    let (model_cards, helpers): (Vec<u32>, Vec<u32>) = if muse && cards.len() >= 3 {
+        (cards[..cards.len() - 1].to_vec(), vec![cards[cards.len() - 1]])
+    } else if muse {
+        (cards.clone(), vec![])
+    } else {
+        (vec![card], cards.iter().skip(1).copied().collect())
+    };
     if !helpers.is_empty() {
-        log::info!("Gemma 4: card {card} runs the model, card(s) {} encode the pictures", helpers.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
+        log::info!("{}: card(s) {} run the model, card(s) {} encode the pictures", if muse { "Muse-Glimmer" } else { "Gemma 4" }, model_cards.iter().map(u32::to_string).collect::<Vec<_>>().join(", "), helpers.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
     }
     let mut args: Vec<String> = vec![
         "--model".into(), model.path.to_string_lossy().to_string(), "--ctx".into(), cfg.context.to_string(),
-        "--mmproj".into(), mmproj.to_string_lossy().to_string(), "--gpu".into(), card.to_string(),
+        "--mmproj".into(), mmproj.to_string_lossy().to_string(), "--gpu".into(), model_cards.iter().map(u32::to_string).collect::<Vec<_>>().join(","),
     ];
+    if muse && model_cards.len() > 1 {
+        let layers = crate::gguf::block_count(&model.path, crate::gguf::MUSE).ok_or("could not read the layer count of the model")?;
+        args.extend(["--layer-split".to_string(), muse_split(layers, model_cards.len(), &cfg.layer_split)?]);
+    }
     // a prompt is read in chunks of 2048 tokens (the engine's default is 256): the tensor-core products need wide batches (an agent step is ~1800 tokens)
     args.extend(["--chunk".to_string(), "2048".to_string()]);
     if !helpers.is_empty() {
@@ -316,7 +343,7 @@ fn prepare_gemma(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
     if let Some(l) = &cfg.lora {
         args.extend(["--lora".to_string(), l.to_string_lossy().to_string()]);
     }
-    if cfg.draft > 0 {
+    if cfg.draft > 0 && !muse {
         match crate::gguf::gemma_mtp(&model.path) {
             // three guesses a round was the fastest of 2, 3, 4 and 6 on an RTX 5070 Ti
             Some(m) => {
@@ -333,7 +360,7 @@ fn prepare_gemma(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
     env.entry("CUDA_DEVICE_ORDER".to_string()).or_insert_with(|| "PCI_BUS_ID".to_string());
     let run = json!({
         "exe": engine,
-        "arch": "gemma4",
+        "arch": if muse { crate::gguf::MUSE } else { crate::gguf::GEMMA4 },
         "model_name": name,
         "tokenizer": paths.strata().join("packs").join(&safe).join("tokenizer"),
         "args": args,
@@ -449,6 +476,15 @@ impl Client {
 
 #[cfg(test)]
 mod gpu_tests {
+    #[test]
+    fn muse_layers_are_shared_over_the_cards() {
+        assert_eq!(super::muse_split(52, 2, "auto").unwrap(), "26,26");
+        assert_eq!(super::muse_split(52, 3, "auto").unwrap(), "18,17,17");
+        assert_eq!(super::muse_split(52, 2, "20, 32").unwrap(), "20,32");
+        assert!(super::muse_split(52, 2, "20,20").is_err());
+        assert!(super::muse_split(52, 3, "26,26").is_err());
+    }
+
     use super::*;
 
     fn card(i: u32, mib: u32, cc: f32) -> Card {

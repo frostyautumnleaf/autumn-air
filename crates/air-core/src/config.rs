@@ -43,6 +43,21 @@ pub struct ModelCfg {
     pub lora_dirs: Vec<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoMode {
+    #[default]
+    Video,
+    Screenshots,
+}
+
+impl VideoCfg {
+    /// how the model reads the frames of this setup
+    pub fn reader(&self) -> crate::agent::Reader {
+        crate::agent::Reader::of(self.gemma, self.muse)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VideoCfg {
@@ -59,6 +74,12 @@ pub struct VideoCfg {
     /// set by the program when the chosen model is a Gemma 4: it reads every frame as a picture, so a step takes fewer frames
     #[serde(skip)]
     pub gemma: bool,
+    /// set by the program when the chosen model is Muse-Glimmer (it reads pictures of 28-pixel cells)
+    #[serde(skip)]
+    pub muse: bool,
+    /// what the model gets of the screen: `video` (the frames of the last moments, timestamped) or `screenshots` (the screen as it is now, one picture
+    /// a step, sized the way Autumn Natter's computer use sizes its screenshots)
+    pub mode: VideoMode,
     pub jpeg_quality: u8,
     /// make the frames on the graphics card (resize, colour conversion and JPEG compression as compute shaders); off, or with no usable card, the CPU makes them
     pub gpu: bool,
@@ -190,7 +211,7 @@ impl Default for ModelCfg {
 }
 impl Default for VideoCfg {
     fn default() -> Self {
-        VideoCfg { fps: 24, max_side: 0, token_budget: 0, frames: 0, gemma: false, jpeg_quality: 70, gpu: true }
+        VideoCfg { fps: 24, max_side: 0, token_budget: 0, frames: 0, gemma: false, muse: false, mode: VideoMode::Video, jpeg_quality: 70, gpu: true }
     }
 }
 impl Default for StrataCfg {

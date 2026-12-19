@@ -116,6 +116,9 @@ pub struct Info {
     /// the model is a Gemma 4: it reads each frame as a picture, so the client sends a few frames a step, not a dozen (an older server says false)
     #[serde(default)]
     pub gemma: bool,
+    /// the model is Muse-Glimmer (it too reads each frame as a picture, of 28-pixel cells); `gemma` is true then as well, for an older client
+    #[serde(default)]
+    pub muse: bool,
     /// frames the client may send in one step (0: its own default)
     #[serde(default)]
     pub frames: u32,

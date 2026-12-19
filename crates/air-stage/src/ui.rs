@@ -1421,6 +1421,13 @@ impl Ui {
                 if toggle(p, cx, right, y + ROW_H / 2.0 - 1.0, self.draft.video.gpu) {
                     self.draft.video.gpu = !self.draft.video.gpu;
                 }
+                let y = y0 + 4.0 * ROW_H;
+                setrow(p, x0, right, y, "Send the screen as", "Screenshots: one picture a step, like Natter.", DIM);
+                let modes = ["Video".to_string(), "Screenshots".to_string()];
+                let cur = Some(if self.draft.video.mode == air_core::config::VideoMode::Screenshots { 1 } else { 0 });
+                if let Some(i) = seg(p, cx, right, y + ROW_H / 2.0 - 1.0, &modes, cur) {
+                    self.draft.video.mode = if i == 1 { air_core::config::VideoMode::Screenshots } else { air_core::config::VideoMode::Video };
+                }
             }
             3 => {
                 setrow(p, x0, right, y0, "Speech to text", "Whisper listens on the CPU.", DIM);

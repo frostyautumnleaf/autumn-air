@@ -4,6 +4,9 @@ use crate::desk::{Desk, Move};
 use crate::launch::{self, Launch};
 use air_core::agent::{self, AgentState, Cmd, Env, Link, Screens, Status};
 use air_core::config::Config;
+
+/// JPEG quality of a screenshot (Autumn Natter's computer use makes them at 80)
+const SHOT_QUALITY: u8 = 80;
 use air_core::director::{Director, Geometry};
 use air_core::feed::{Clock, Feed, Inbox, Source, UserEvent};
 use air_core::gguf::{self, ModelInfo};
@@ -205,8 +208,9 @@ impl App {
     fn sync_qwen4(&mut self) {
         let arch = self.cfg.model.path.as_ref().and_then(|p| self.ui.choices.models.iter().find(|m| &m.path == p).cloned().or_else(|| gguf::probe(p))).map(|m| m.arch);
         self.cfg.strata.qwen4 = arch.as_deref() == Some(gguf::QWEN4);
-        self.cfg.strata.gemma = arch.as_deref() == Some(gguf::GEMMA4);
+        self.cfg.strata.gemma = matches!(arch.as_deref(), Some(gguf::GEMMA4) | Some(gguf::MUSE));
         self.cfg.video.gemma = self.cfg.strata.gemma;
+        self.cfg.video.muse = arch.as_deref() == Some(gguf::MUSE);
         self.cfg.strata.lora = self.cfg.model.lora.clone();
         self.setup.refresh(&self.cfg.strata);
     }
@@ -381,13 +385,15 @@ impl App {
         if frames == 0 {
             return 0;
         }
-        let (tw, th) = air_desktop::frames::target_size(self.mon.size.0 as u32, self.mon.size.1 as u32, self.cfg.video.max_side);
-        air_core::agent::group_tokens_for(self.cfg.video.gemma, tw, th) * (frames / 2).max(1)
+        let reader = self.cfg.video.reader();
+        let (tw, th) = air_desktop::frames::target_size_for(self.mon.size.0 as u32, self.mon.size.1 as u32, self.cfg.video.max_side, self.cfg.video.mode == air_core::config::VideoMode::Screenshots, reader);
+        air_core::agent::group_tokens_for(reader, tw, th) * (frames / 2).max(1)
     }
 
     /// Start watching the monitor the agent is on.
     fn open_capture(&mut self, notes: &mut Vec<String>) -> Option<CaptureHandle> {
-        let enc = EncodeCfg { max_side: self.cfg.video.max_side, quality: self.cfg.video.jpeg_quality, token_budget: self.video_budget(), gemma: self.cfg.video.gemma, fps: self.cfg.video.fps, gpu: self.cfg.video.gpu };
+        let shots = self.cfg.video.mode == air_core::config::VideoMode::Screenshots;
+        let enc = EncodeCfg { max_side: self.cfg.video.max_side, quality: if shots { SHOT_QUALITY } else { self.cfg.video.jpeg_quality }, token_budget: self.video_budget(), reader: self.cfg.video.reader(), shots, fps: self.cfg.video.fps, gpu: self.cfg.video.gpu };
         // one saved answer of the sharing dialog for each monitor (the dialog is about one screen)
         let safe: String = self.mon.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
         let token = self.paths.state().join(format!("screencast_token_{safe}"));
@@ -602,11 +608,12 @@ impl App {
                         *text = t;
                     }
                 }
-                Launch::Ready { backend, base, model, context, server, gemma, frames } => {
+                Launch::Ready { backend, base, model, context, server, gemma, muse, frames } => {
                     self.remote_frames = frames;
                     // a server's model is not in this PC's settings: it says itself whether it reads pictures (Gemma 4) or video
                     if let Some(g) = gemma {
                         self.cfg.video.gemma = g;
+                        self.cfg.video.muse = muse;
                     }
                     if let Phase::Loading { thread, .. } = &mut self.phase {
                         if let Some(t) = thread.take() {

@@ -6,7 +6,7 @@
 //! requests and the agent's answers, no video); read the tool calls; play them on the stage in order.
 //! The last message is thrown away after the answer, and the backend's cache is told where it starts
 //! (`strata_anchors`), so a step costs only the new text and the new frames, however long it runs.
-use crate::config::Config;
+use crate::config::{Config, VideoMode};
 use crate::feed::{Clock, Feed, Frame, Inbox, Source, UserEvent};
 use crate::history::{Call, History, Request, Turn};
 use crate::paths::Paths;
@@ -132,7 +132,7 @@ impl Link {
     }
 }
 
-pub fn system_prompt(screens: &[String]) -> String {
+pub fn system_prompt(screens: &[String], shot: bool) -> String {
     let mut p = "You are Autumn, a small autumn spirit that lives on the user's desktop and helps them. You have no body: you see the user's screen as a live video, you hear what they say (it reaches you as text) and you act only by calling tools. The cursor you move is your own; it is not the user's mouse.\n\
 \n\
 How a step works\n\
@@ -156,6 +156,15 @@ Acting on the desktop\n\
         let list: Vec<String> = screens.iter().enumerate().map(|(i, n)| format!("{} = {}", i + 1, n)).collect();
         p.push_str(&format!("\n\nSeveral screens\n- The user has {} screens: {}. You see and work on one at a time; every step says which one you are on, and the video is that screen.\n- switch_monitor moves you to another screen: your companion, your cursor and everything you write and draw go there, and from the next step the video is the new screen's. Use it when the user asks you to look at or work on another screen, or when what you need is there; otherwise stay where you are.\n- Coordinates always mean the screen you are on. Your drawings and text boxes stay on the screen where you made them and are there again when you return.", screens.len(), list.join(", ")));
     }
+    if shot {
+        // the screen arrives as one picture a step, the way a computer-use tool answers: what it shows is the screen right now
+        p = p
+            .replace("you see the user's screen as a live video", "you see the user's screen as a screenshot at every step")
+            .replace("Every step you get a piece of the live screen video (timestamped frames, about 24 a second), then", "Every step you get a screenshot of the screen as it is at that moment (you do not see what happened between two steps), then")
+            .replace("Look at the video to see", "Look at the screenshot to see")
+            .replace("the video is", "the screenshot is")
+            .replace("the video are", "the screenshot are");
+    }
     p
 }
 
@@ -165,10 +174,14 @@ fn clock_time() -> String {
 
 /// the text of the last message of a step (the video part goes with it)
 #[allow(clippy::too_many_arguments)]
-pub fn compose_tail(now: f64, t0: f64, t1: f64, n_frames: usize, events: &[UserEvent], speaking_since: Option<f64>, transcribing: bool, cursor: P, world: &World, screen: Option<&str>) -> String {
+pub fn compose_tail(now: f64, t0: f64, t1: f64, n_frames: usize, shot: bool, events: &[UserEvent], speaking_since: Option<f64>, transcribing: bool, cursor: P, world: &World, screen: Option<&str>) -> String {
     use std::fmt::Write;
     let mut s = String::new();
-    let _ = writeln!(s, "[time {} | session {:.1}s | video {:.1}s to {:.1}s, {} frames]", clock_time(), now, t0, t1, n_frames);
+    if shot {
+        let _ = writeln!(s, "[time {} | session {:.1}s | screenshot taken at {:.1}s]", clock_time(), now, t1);
+    } else {
+        let _ = writeln!(s, "[time {} | session {:.1}s | video {:.1}s to {:.1}s, {} frames]", clock_time(), now, t0, t1, n_frames);
+    }
     for e in events {
         match e.source {
             Source::Voice => {
@@ -195,6 +208,63 @@ pub fn compose_tail(now: f64, t0: f64, t1: f64, n_frames: usize, events: &[UserE
 
 /// Frames for one step: at most what fits the token budget, always an even number (the model reads
 /// them in pairs), thinned evenly and keeping the newest one.
+/// how the model reads what it is sent of the screen
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Reader {
+    /// Qwen: video, two frames to a group of 32-pixel cells
+    #[default]
+    Video,
+    /// Gemma 4: every frame a picture of 48-pixel cells (1120 tokens at most)
+    Gemma,
+    /// Muse-Glimmer: every frame a picture of 28-pixel cells (1024 tokens at most)
+    Muse,
+}
+
+impl Reader {
+    pub fn of(gemma: bool, muse: bool) -> Reader {
+        if muse {
+            Reader::Muse
+        } else if gemma {
+            Reader::Gemma
+        } else {
+            Reader::Video
+        }
+    }
+    /// each frame is read as a picture of its own
+    pub fn pictures(self) -> bool {
+        self != Reader::Video
+    }
+    /// the side of the cells the model cuts a picture into
+    pub fn cell(self) -> u32 {
+        match self {
+            Reader::Video => 32,
+            Reader::Gemma => 48,
+            Reader::Muse => 28,
+        }
+    }
+    fn most_tokens(self) -> u32 {
+        match self {
+            Reader::Video => u32::MAX,
+            Reader::Gemma => 1120,
+            Reader::Muse => 1024,
+        }
+    }
+}
+
+/// The size of a screenshot for the model, the way Autumn Natter's computer use sizes it (`fit_size` in its `screen.rs`): the longest side at most
+/// 1008 pixels (the screen is not enlarged), both sides rounded to whole cells of the model (28 pixels there; 32 for Qwen, 48 for Gemma 4), at least one cell.
+/// A 1920 x 1080 screen becomes 1008 x 560 for Muse.
+pub fn shot_size(w: u32, h: u32, cell: u32) -> (u32, u32) {
+    let cell = cell.max(1);
+    let top = ((1008 / cell).max(1) * cell) as f64;
+    let k = (top / w.max(h).max(1) as f64).min(1.0);
+    let snap = |v: u32| {
+        let cells = (v as f64 * k / cell as f64).round_ties_even().max(1.0) as u32;
+        (cells * cell).clamp(cell, top as u32)
+    };
+    (snap(w), snap(h))
+}
+
 /// video tokens of one group of two frames of this size (32-pixel cells)
 pub fn group_tokens(w: u32, h: u32) -> u32 {
     (w.div_ceil(32).max(1)) * (h.div_ceil(32).max(1))
@@ -202,37 +272,42 @@ pub fn group_tokens(w: u32, h: u32) -> u32 {
 
 /// what one step may spend on video: the setting, or (0) six groups of the current size and at least 3200 tokens
 pub fn video_budget(setting: u32, w: u32, h: u32) -> u32 {
-    video_budget_for(false, setting, w, h)
+    video_budget_for(Reader::Video, setting, w, h)
 }
 
 /// tokens of one group of two frames for the model that reads them: Qwen reads 32-pixel cells of a frame pair, Gemma 4 reads each
 /// frame as a picture of 48-pixel cells (1120 tokens at most, which is what its LoRA was trained on)
-pub fn group_tokens_for(gemma: bool, w: u32, h: u32) -> u32 {
-    if gemma { 2 * (w.div_ceil(48).max(1) * h.div_ceil(48).max(1)).min(1120) } else { group_tokens(w, h) }
+pub fn group_tokens_for(reader: Reader, w: u32, h: u32) -> u32 {
+    if reader.pictures() {
+        let c = reader.cell();
+        2 * (w.div_ceil(c).max(1) * h.div_ceil(c).max(1)).min(reader.most_tokens())
+    } else {
+        group_tokens(w, h)
+    }
 }
 
 /// the video budget of a step: the setting, or (0) six groups for Qwen, and for Gemma two groups (four pictures: it does not
 /// keep the pictures of earlier steps, so every one is read again)
-pub fn video_budget_for(gemma: bool, setting: u32, w: u32, h: u32) -> u32 {
+pub fn video_budget_for(reader: Reader, setting: u32, w: u32, h: u32) -> u32 {
     if setting > 0 {
         setting
-    } else if gemma {
-        (group_tokens_for(true, w, h) * 2).max(2000)
+    } else if reader.pictures() {
+        (group_tokens_for(reader, w, h) * 2).max(2000)
     } else {
         (group_tokens(w, h) * 6).max(3200)
     }
 }
 
 pub fn pick_frames(all: Vec<Arc<Frame>>, token_budget: u32) -> Vec<Arc<Frame>> {
-    pick_frames_for(false, all, token_budget)
+    pick_frames_for(Reader::Video, all, token_budget)
 }
 
-pub fn pick_frames_for(gemma: bool, all: Vec<Arc<Frame>>, token_budget: u32) -> Vec<Arc<Frame>> {
+pub fn pick_frames_for(reader: Reader, all: Vec<Arc<Frame>>, token_budget: u32) -> Vec<Arc<Frame>> {
     if all.is_empty() {
         return all;
     }
-    let per_group = group_tokens_for(gemma, all[0].w, all[0].h);
-    let max_groups = (video_budget_for(gemma, token_budget, all[0].w, all[0].h) / per_group.max(1)).clamp(1, 96) as usize;
+    let per_group = group_tokens_for(reader, all[0].w, all[0].h);
+    let max_groups = (video_budget_for(reader, token_budget, all[0].w, all[0].h) / per_group.max(1)).clamp(1, 96) as usize;
     let max_frames = max_groups * 2;
     let mut out: Vec<Arc<Frame>> = if all.len() > max_frames {
         let n = max_frames;
@@ -250,6 +325,12 @@ fn video_part(frames: &[Arc<Frame>]) -> Value {
     let b64 = base64::engine::general_purpose::STANDARD;
     let fr: Vec<Value> = frames.iter().map(|f| json!({"t": (f.t * 1000.0).round() / 1000.0, "jpeg": b64.encode(&f.jpeg)})).collect();
     json!({"type": "video_frames", "frames": fr})
+}
+
+/// the screen as one picture (a screenshot step)
+fn picture_part(frame: &Frame) -> Value {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    json!({"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{}", b64.encode(&frame.jpeg))}})
 }
 
 fn to_requests(events: &[UserEvent]) -> Vec<Request> {
@@ -297,7 +378,7 @@ fn idle_for(env: &Env, ms: u64) {
 }
 
 pub fn run(env: Env, link: Link, client: Client, model: String) {
-    let system = system_prompt(&env.screens.names());
+    let system = system_prompt(&env.screens.names(), env.cfg.video.mode == VideoMode::Screenshots);
     let tools = tools::schemas(&env.screens.names());
     let ctx = env.cfg.strata.context as usize;
     let mut history = History::load(&env.paths.history_file(), env.cfg.agent.history_requests, ctx / 2);
@@ -319,10 +400,14 @@ pub fn run(env: Env, link: Link, client: Client, model: String) {
         pending.extend(env.inbox.take());
         let gen0 = env.inbox.generation();
         let speaking = env.inbox.speaking_since();
-        let frames = pick_frames_for(env.cfg.video.gemma, env.feed.since(last_end.max(env.clock.now() - 8.0)), env.cfg.video.token_budget);
+        let reader = env.cfg.video.reader();
+        let shots = env.cfg.video.mode == VideoMode::Screenshots;
+        let fresh = env.feed.since(last_end.max(env.clock.now() - 8.0));
+        // screenshots: the screen as it is now, one picture (the newest frame, also when nothing moved since the last step but the user asked for something)
+        let frames = if shots { fresh.last().cloned().or_else(|| if pending.is_empty() { None } else { env.feed.newest() }).into_iter().collect() } else { pick_frames_for(reader, fresh, env.cfg.video.token_budget) };
         if let Some(f) = frames.first() {
             // the history gets what the context has left after the video, the system prompt and the tools
-            let video = video_budget_for(env.cfg.video.gemma, env.cfg.video.token_budget, f.w, f.h) as usize;
+            let video = if shots { group_tokens_for(reader, f.w, f.h) as usize / 2 } else { video_budget_for(reader, env.cfg.video.token_budget, f.w, f.h) as usize };
             history.max_tokens = ctx.saturating_sub(video + 4500).clamp(2000, ctx / 2);
         }
         if frames.is_empty() && pending.is_empty() {
@@ -341,10 +426,12 @@ pub fn run(env: Env, link: Link, client: Client, model: String) {
         let cursor = *env.cursor.lock().unwrap();
         let tail_text = {
             let w = env.world.lock().unwrap();
-            compose_tail(env.clock.now(), t0, t1, frames.len(), &pending, speaking, env.inbox.is_transcribing(), cursor, &w, env.screens.note().as_deref())
+            compose_tail(env.clock.now(), t0, t1, frames.len(), shots, &pending, speaking, env.inbox.is_transcribing(), cursor, &w, env.screens.note().as_deref())
         };
         let mut content = vec![json!({"type": "text", "text": tail_text})];
-        if !frames.is_empty() {
+        if let Some(f) = frames.last().filter(|_| shots) {
+            content.push(picture_part(f));
+        } else if !frames.is_empty() {
             content.push(video_part(&frames));
         }
         let build = |h: &History| -> Value {
@@ -510,13 +597,13 @@ mod tests {
     fn gemma_takes_fewer_frames_and_counts_pictures() {
         let big = |t: f64| Arc::new(Frame { t, w: 1920, h: 1088, jpeg: vec![0xff, 0xd8, 0xff, 0xd9] });
         // 1920x1088 is 40 x 23 cells of 48 pixels: 920 tokens a picture, 1840 a group
-        assert_eq!(group_tokens_for(true, 1920, 1088), 1840);
-        assert_eq!(group_tokens_for(true, 3840, 2160), 2240, "a picture stops at 1120 tokens");
-        assert_eq!(group_tokens_for(false, 1920, 1088), group_tokens(1920, 1088));
+        assert_eq!(group_tokens_for(Reader::Gemma, 1920, 1088), 1840);
+        assert_eq!(group_tokens_for(Reader::Gemma, 3840, 2160), 2240, "a picture stops at 1120 tokens");
+        assert_eq!(group_tokens_for(Reader::Video, 1920, 1088), group_tokens(1920, 1088));
         let all: Vec<_> = (0..100).map(|i| big(i as f64 / 24.0)).collect();
-        assert_eq!(pick_frames_for(true, all.clone(), 0).len(), 4, "automatic: two groups");
-        assert!(pick_frames_for(false, all, 0).len() >= 12);
-        assert_eq!(video_budget_for(true, 5000, 1920, 1088), 5000, "the setting wins");
+        assert_eq!(pick_frames_for(Reader::Gemma, all.clone(), 0).len(), 4, "automatic: two groups");
+        assert!(pick_frames_for(Reader::Video, all, 0).len() >= 12);
+        assert_eq!(video_budget_for(Reader::Gemma, 5000, 1920, 1088), 5000, "the setting wins");
     }
 
     #[test]
@@ -524,7 +611,7 @@ mod tests {
         let mut w = World::default();
         w.texts.insert("main".into(), crate::world::TextBox { name: "main".into(), pos: (10.0, 20.0), text: "hi".into(), shown: 2, color: crate::world::Rgba::PARCHMENT, size: 26.0, thickness: 1, wrap: 400.0, rev: 0 });
         let ev = vec![UserEvent { source: Source::Voice, t0: 1.0, t1: 2.5, text: "open the browser".into() }];
-        let t = compose_tail(3.0, 2.0, 3.0, 24, &ev, Some(2.9), false, (500.0, 500.0), &w, None);
+        let t = compose_tail(3.0, 2.0, 3.0, 24, false, &ev, Some(2.9), false, (500.0, 500.0), &w, None);
         assert!(t.contains("The user said (voice, 1.0s to 2.5s): open the browser"));
         assert!(t.contains("speaking right now"));
         assert!(t.contains("text box \"main\" at (10,20)"));
@@ -536,14 +623,14 @@ mod tests {
         let two = vec!["DP-1".to_string(), "HDMI-A-1".to_string()];
         let has = |t: &[Value]| t.iter().any(|x| x["function"]["name"] == "switch_monitor");
         assert!(!has(&tools::schemas(&one)) && has(&tools::schemas(&two)));
-        assert!(!system_prompt(&one).contains("switch_monitor") && system_prompt(&two).contains("1 = DP-1, 2 = HDMI-A-1"));
+        assert!(!system_prompt(&one, false).contains("switch_monitor") && system_prompt(&two, false).contains("1 = DP-1, 2 = HDMI-A-1"));
         let s = Screens::new(two.clone(), "HDMI-A-1");
         assert!(s.note().unwrap().starts_with("You are on screen 2 of 2 (HDMI-A-1)"));
         s.set("DP-1", "text boxes \"main\"");
         let n = s.note().unwrap();
         assert!(n.contains("screen 1 of 2") && n.contains("Kept on the other screens: text boxes \"main\""), "{n}");
         assert!(Screens::new(one, "DP-1").note().is_none());
-        let t = compose_tail(3.0, 2.0, 3.0, 24, &[], None, false, (1.0, 2.0), &World::default(), Some(&n));
+        let t = compose_tail(3.0, 2.0, 3.0, 24, false, &[], None, false, (1.0, 2.0), &World::default(), Some(&n));
         assert!(t.contains("screen 1 of 2"));
     }
 
@@ -555,5 +642,38 @@ mod tests {
         let a = parse_answer(&v);
         assert_eq!(a.calls, vec![("wait".to_string(), "{\"ms\":500}".to_string())]);
         assert_eq!((a.prompt_tokens, a.cached_tokens), (900, 600));
+    }
+
+    #[test]
+    fn a_screenshot_is_sized_like_natters() {
+        // Autumn Natter's fit_size: longest side 1008 at most, whole cells of 28, never enlarged, at least one cell
+        assert_eq!(shot_size(1920, 1080, 28), (1008, 560));
+        assert_eq!(shot_size(2560, 1440, 28), (1008, 560));
+        assert_eq!(shot_size(3840, 2160, 28), (1008, 560));
+        assert_eq!(shot_size(1280, 720, 28), (1008, 560));
+        assert_eq!(shot_size(800, 600, 28), (812, 588), "a small screen is not enlarged, only rounded to cells");
+        assert_eq!(shot_size(1080, 1920, 28), (560, 1008));
+        assert_eq!(shot_size(10, 10, 28), (28, 28));
+        let (w, h) = shot_size(1920, 1080, 48);
+        assert!(w % 48 == 0 && h % 48 == 0 && w <= 1008);
+        let (w, h) = shot_size(1920, 1080, 32);
+        assert!(w % 32 == 0 && h % 32 == 0 && w <= 1008);
+    }
+
+    #[test]
+    fn muse_reads_pictures_of_28_pixel_cells() {
+        assert_eq!(group_tokens_for(Reader::Muse, 1008, 560), 2 * 36 * 20);
+        assert_eq!(group_tokens_for(Reader::Muse, 3840, 2160), 2048, "a picture stops at 1024 tokens");
+        assert!(Reader::of(true, true) == Reader::Muse && Reader::of(true, false) == Reader::Gemma && Reader::of(false, false) == Reader::Video);
+    }
+
+    #[test]
+    fn the_screenshot_prompt_does_not_talk_of_video() {
+        let p = system_prompt(&[], true);
+        assert!(!p.contains("live video") && !p.contains("24 a second"), "{p}");
+        assert!(p.contains("screenshot"));
+        assert!(system_prompt(&[], false).contains("live video"));
+        let t = compose_tail(3.0, 2.0, 3.0, 1, true, &[], None, false, (1.0, 2.0), &World::default(), None);
+        assert!(t.contains("screenshot taken at 3.0s") && !t.contains("frames]"), "{t}");
     }
 }

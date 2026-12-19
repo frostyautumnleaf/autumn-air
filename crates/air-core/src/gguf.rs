@@ -18,10 +18,13 @@ pub struct ModelInfo {
 
 /// architectures the agent runs on: Strata's Qwen3.5 / Qwen3.6 / Qwen4 engines and its Gemma 4 engine (they read the screen
 /// with a vision projector that sits next to the model file)
-pub const AGENT_ARCHS: &[&str] = &["qwen35", "qwen35moe", QWEN4, GEMMA4];
+pub const AGENT_ARCHS: &[&str] = &["qwen35", "qwen35moe", QWEN4, GEMMA4, MUSE];
 
 /// Gemma 4 (E2B / E4B): Strata runs it on `strata-gemma`, its own engine; the screen reaches it as timestamped pictures
 pub const GEMMA4: &str = "gemma4";
+
+/// Muse-Glimmer 1.5 (30B, dense): Strata runs it on `strata-gemma` too (several cards, the picture tower on one of them); the screen reaches it as pictures of 28-pixel cells
+pub const MUSE: &str = "muse-glimmer";
 
 /// Qwen4-35B-A3B: Strata runs it on its own engine build (the `q4_lite` shape), with a pack made from the files
 pub const QWEN4: &str = "qwen4exp";
@@ -386,6 +389,29 @@ mod shard_tests {
         assert_eq!(found[0].bytes, f1.len() as u64 + 500);
         let _ = std::fs::remove_dir_all(&d);
     }
+}
+
+/// the number of layers of a model (`<arch>.block_count` in its header), read past the identity keys
+pub fn block_count(path: &Path, arch: &str) -> Option<u32> {
+    let mut r = BufReader::new(File::open(path).ok()?);
+    let mut magic = [0u8; 4];
+    r.read_exact(&mut magic).ok()?;
+    if &magic != b"GGUF" {
+        return None;
+    }
+    let _version = u32le(&mut r).ok()?;
+    let _tensors = u64le(&mut r).ok()?;
+    let kvs = u64le(&mut r).ok()?;
+    let want = format!("{arch}.block_count");
+    for _ in 0..kvs.min(4096) {
+        let key = string(&mut r).ok()?;
+        let ty = u32le(&mut r).ok()?;
+        if key == want && (ty == 4 || ty == 5) {
+            return u32le(&mut r).ok();
+        }
+        skip_value(&mut r, ty).ok()?;
+    }
+    None
 }
 
 /// The multi-token-prediction drafter of a Gemma 4 model: the `mtp-*.gguf` (architecture `gemma4-assistant`) in its folder

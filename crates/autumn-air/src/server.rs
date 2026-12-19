@@ -454,8 +454,9 @@ fn start_backend(cfg: &mut Config, paths: &Paths, external: Option<&str>, signal
     if let Some(m) = &model {
         cfg.model.path = Some(m.path.clone());
         cfg.strata.qwen4 = m.arch == air_core::gguf::QWEN4;
-        cfg.strata.gemma = m.arch == air_core::gguf::GEMMA4;
+        cfg.strata.gemma = m.arch == air_core::gguf::GEMMA4 || m.arch == air_core::gguf::MUSE;   // both run on strata-gemma and read each frame as a picture
         cfg.video.gemma = cfg.strata.gemma;
+        cfg.video.muse = m.arch == air_core::gguf::MUSE;
         if let Some(l) = &cfg.model.lora {
             gguf::check_lora(l, m)?;
         }
@@ -502,7 +503,7 @@ fn start_backend(cfg: &mut Config, paths: &Paths, external: Option<&str>, signal
 }
 
 fn info_of(cfg: &Config, name: &str, label: &str) -> Info {
-    Info { program: "autumn-air".into(), protocol: PROTOCOL, version: env!("CARGO_PKG_VERSION").into(), model: name.to_string(), label: label.to_string(), context: cfg.strata.context, kv: cfg.strata.kv.clone(), busy: false, you: false, gemma: cfg.strata.gemma, frames: cfg.video.frames }
+    Info { program: "autumn-air".into(), protocol: PROTOCOL, version: env!("CARGO_PKG_VERSION").into(), model: name.to_string(), label: label.to_string(), context: cfg.strata.context, kv: cfg.strata.kv.clone(), busy: false, you: false, gemma: cfg.strata.gemma, muse: cfg.video.muse, frames: cfg.video.frames }
 }
 
 pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static AtomicBool) -> Result<(), String> {
@@ -630,7 +631,7 @@ mod tests {
     }
 
     fn test_shared() -> Shared {
-        let info = Info { program: "autumn-air".into(), protocol: 1, version: "x".into(), model: "m".into(), label: "m".into(), context: 1, kv: "fp8".into(), busy: false, you: false, gemma: false, frames: 0 };
+        let info = Info { program: "autumn-air".into(), protocol: 1, version: "x".into(), model: "m".into(), label: "m".into(), context: 1, kv: "fp8".into(), busy: false, you: false, gemma: false, muse: false, frames: 0 };
         let paths = Paths { root: std::env::temp_dir().join("autumn-air-server-test") };
         Shared {
             live: Mutex::new(Live { info, upstream: "127.0.0.1:1".parse().unwrap(), status: "ready", detail: String::new(), since: Instant::now(), running: ServerSettings::default() }),

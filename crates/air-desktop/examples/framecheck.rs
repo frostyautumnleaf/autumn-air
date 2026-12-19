@@ -13,7 +13,7 @@ fn main() {
     let data = std::fs::read(&a[1]).expect("frame");
     let (w, h): (u32, u32) = (a[2].parse().unwrap(), a[3].parse().unwrap());
     let max_side: u32 = a.get(5).map(|s| s.parse().unwrap()).unwrap_or(0);
-    let cfg = EncodeCfg { max_side, quality: 70, token_budget: 0, gemma: false, fps: 24, gpu: true };
+    let cfg = EncodeCfg { max_side, quality: 70, token_budget: 0, reader: air_core::agent::Reader::Video, shots: false, fps: 24, gpu: true };
     assert!(data.len() >= (w * h * 4) as usize, "frame is smaller than WIDTH x HEIGHT x 4");
     std::fs::create_dir_all(&a[4]).unwrap();
     for (name, f) in [("gpu", true), ("cpu", false)] {
