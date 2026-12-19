@@ -113,6 +113,9 @@ pub struct Info {
     pub busy: bool,
     /// the caller is the PC that is using it
     pub you: bool,
+    /// the model is a Gemma 4: it reads each frame as a picture, so the client sends a few frames a step, not a dozen (an older server says false)
+    #[serde(default)]
+    pub gemma: bool,
 }
 
 /// The settings of a server that a client may change (`GET` and `POST /autumn/settings`). They are the server's own: its model,
@@ -205,6 +208,14 @@ mod tests {
         for no in ["8.8.8.8", "172.32.0.1", "100.64.0.1", "1.1.1.1", "2001:4860:4860::8888", "::ffff:8.8.8.8"] {
             assert!(!is_lan(no.parse().unwrap()), "{no}");
         }
+    }
+
+    #[test]
+    fn an_older_server_does_not_say_what_model_it_has() {
+        let old = r#"{"program":"autumn-air","protocol":1,"version":"0.1.0","model":"m","label":"m","context":1,"kv":"fp8","busy":false,"you":false}"#;
+        assert!(!serde_json::from_str::<Info>(old).unwrap().gemma);
+        let new = old.replace("\"you\":false", "\"you\":false,\"gemma\":true");
+        assert!(serde_json::from_str::<Info>(&new).unwrap().gemma);
     }
 
     #[test]

@@ -583,7 +583,11 @@ impl App {
                         *text = t;
                     }
                 }
-                Launch::Ready { backend, base, model, context, server } => {
+                Launch::Ready { backend, base, model, context, server, gemma } => {
+                    // a server's model is not in this PC's settings: it says itself whether it reads pictures (Gemma 4) or video
+                    if let Some(g) = gemma {
+                        self.cfg.video.gemma = g;
+                    }
                     if let Phase::Loading { thread, .. } = &mut self.phase {
                         if let Some(t) = thread.take() {
                             let _ = t.join();

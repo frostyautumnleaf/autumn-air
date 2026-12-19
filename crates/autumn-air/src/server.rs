@@ -500,7 +500,7 @@ fn start_backend(cfg: &mut Config, paths: &Paths, external: Option<&str>, signal
 }
 
 fn info_of(cfg: &Config, name: &str, label: &str) -> Info {
-    Info { program: "autumn-air".into(), protocol: PROTOCOL, version: env!("CARGO_PKG_VERSION").into(), model: name.to_string(), label: label.to_string(), context: cfg.strata.context, kv: cfg.strata.kv.clone(), busy: false, you: false }
+    Info { program: "autumn-air".into(), protocol: PROTOCOL, version: env!("CARGO_PKG_VERSION").into(), model: name.to_string(), label: label.to_string(), context: cfg.strata.context, kv: cfg.strata.kv.clone(), busy: false, you: false, gemma: cfg.strata.gemma }
 }
 
 pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static AtomicBool) -> Result<(), String> {
@@ -628,7 +628,7 @@ mod tests {
     }
 
     fn test_shared() -> Shared {
-        let info = Info { program: "autumn-air".into(), protocol: 1, version: "x".into(), model: "m".into(), label: "m".into(), context: 1, kv: "fp8".into(), busy: false, you: false };
+        let info = Info { program: "autumn-air".into(), protocol: 1, version: "x".into(), model: "m".into(), label: "m".into(), context: 1, kv: "fp8".into(), busy: false, you: false, gemma: false };
         let paths = Paths { root: std::env::temp_dir().join("autumn-air-server-test") };
         Shared {
             live: Mutex::new(Live { info, upstream: "127.0.0.1:1".parse().unwrap(), status: "ready", detail: String::new(), since: Instant::now(), running: ServerSettings::default() }),
