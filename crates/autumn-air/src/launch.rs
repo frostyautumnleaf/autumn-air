@@ -1,6 +1,7 @@
 //! Starting the inference backend (strata-autumn-edition) without blocking the overlay.
 use air_core::config::Config;
 use air_core::gguf::ModelInfo;
+use air_core::lan::{self, Info};
 use air_core::paths::Paths;
 use air_core::strata::{self, Backend};
 use std::sync::Arc;
@@ -11,7 +12,8 @@ use std::time::{Duration, Instant};
 
 pub enum Launch {
     Progress(String),
-    Ready { backend: Option<Backend>, base: String, model: String },
+    /// `context` and `server` are set when the backend is another PC's (the Connect button)
+    Ready { backend: Option<Backend>, base: String, model: String, context: Option<u32>, server: Option<String> },
     Failed(String),
 }
 
@@ -20,7 +22,7 @@ fn http_ok(url: &str) -> bool {
     agent.get(url).call().map(|r| r.status().as_u16() == 200).unwrap_or(false)
 }
 
-pub fn run(cfg: Config, paths: Paths, model: ModelInfo, external: Option<String>, cancel: Arc<AtomicBool>, prior: Vec<JoinHandle<()>>, tx: Sender<Launch>) {
+pub fn run(cfg: Config, paths: Paths, model: Option<ModelInfo>, external: Option<String>, cancel: Arc<AtomicBool>, prior: Vec<JoinHandle<()>>, tx: Sender<Launch>) {
     let send = |m: Launch| {
         let _ = tx.send(m);
     };
@@ -44,8 +46,9 @@ pub fn run(cfg: Config, paths: Paths, model: ModelInfo, external: Option<String>
             std::thread::sleep(Duration::from_millis(400));
         }
         let name = ureq::get(format!("{base}/v1/models")).call().ok().and_then(|mut r| r.body_mut().read_json::<serde_json::Value>().ok()).and_then(|v| v["data"][0]["id"].as_str().map(str::to_string)).unwrap_or_else(|| "model".into());
-        return send(Launch::Ready { backend: None, base, model: name });
+        return send(Launch::Ready { backend: None, base, model: name, context: None, server: None });
     }
+    let Some(model) = model else { return send(Launch::Failed("no model is chosen".into())) };
     let ins = match strata::locate(&cfg.strata, &paths) {
         Ok(i) => i,
         Err(e) => return send(Launch::Failed(e)),
@@ -83,5 +86,65 @@ pub fn run(cfg: Config, paths: Paths, model: ModelInfo, external: Option<String>
         std::thread::sleep(Duration::from_millis(400));
     }
     let base = be.base.clone();
-    send(Launch::Ready { backend: Some(be), base, model: name });
+    send(Launch::Ready { backend: Some(be), base, model: name, context: None, server: None });
+}
+
+fn agent(secs: u64) -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(secs))).http_status_as_error(false).build().into()
+}
+
+/// Tell a server we are done with it (the Stop button, a closed program); it lets the next PC in.
+pub fn release(server: &str) {
+    let _ = agent(3).post(format!("http://{server}/autumn/release")).send_empty();
+}
+
+/// Connect to another PC's Autumn Air server: find it, check it speaks our language, take the model.
+/// The program then runs as always, with that server's Strata in place of its own.
+pub fn remote(address: String, cancel: Arc<AtomicBool>, prior: Vec<JoinHandle<()>>, tx: Sender<Launch>) {
+    let send = |m: Launch| {
+        let _ = tx.send(m);
+    };
+    for h in prior {
+        let _ = h.join();
+    }
+    send(Launch::Progress("reaching the server".into()));
+    let addr = match lan::parse_server(&address) {
+        Ok(a) => a,
+        Err(e) => return send(Launch::Failed(e)),
+    };
+    let server = addr.to_string();
+    let t0 = Instant::now();
+    let info: Info = loop {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        match agent(4).get(format!("http://{server}/autumn/info")).call() {
+            Ok(mut r) if r.status().as_u16() == 200 => match r.body_mut().read_json::<Info>() {
+                Ok(i) if i.program == "autumn-air" => break i,
+                _ => return send(Launch::Failed(format!("{server} answers, but it is not an Autumn Air server (start the other PC's program with --server)."))),
+            },
+            Ok(r) => return send(Launch::Failed(format!("{server} answers with an error ({}). It is not an Autumn Air server.", r.status().as_u16()))),
+            Err(e) => {
+                if t0.elapsed() > Duration::from_secs(6) {
+                    return send(Launch::Failed(format!("Nothing answered at {server} ({e}). Is autumn-air --server running there, on the same network, and is its firewall open for port {}?", addr.port())));
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    };
+    send(Launch::Progress("asking the server for its model".into()));
+    if info.protocol != lan::PROTOCOL {
+        return send(Launch::Failed(format!("The server speaks protocol {} and this program {}: update the older of the two.", info.protocol, lan::PROTOCOL)));
+    }
+    send(Launch::Progress("joining the server".into()));
+    match agent(5).post(format!("http://{server}/autumn/connect")).send_empty() {
+        Ok(r) if r.status().as_u16() == 200 => {}
+        Ok(r) if r.status().as_u16() == 423 => return send(Launch::Failed(format!("The server at {server} is in use by another PC right now. Try again when that one is done."))),
+        Ok(r) => return send(Launch::Failed(format!("The server refused to take us ({}).", r.status().as_u16()))),
+        Err(e) => return send(Launch::Failed(format!("Lost the server at {server}: {e}"))),
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return release(&server);
+    }
+    send(Launch::Ready { backend: None, base: format!("http://{server}"), model: info.model, context: Some(info.context), server: Some(server) });
 }

@@ -45,6 +45,8 @@ pub enum Screen {
     Running,
     Panel,
     Error(String),
+    /// connecting to another PC's server; the text is why the last try failed (or empty)
+    Connect(String),
 }
 
 #[derive(Debug)]
@@ -61,6 +63,8 @@ pub enum UiEvent {
     Rescan(Box<Config>),
     /// install, check or update strata-autumn-edition (or cancel that)
     Strata(SetupOp),
+    /// use the model of the server PC at this address
+    Connect(String),
 }
 
 #[derive(Default, Clone)]
@@ -76,6 +80,8 @@ pub struct RunInfo {
     pub paused: bool,
     pub speaking: bool,
     pub no_frames: bool,
+    /// the server PC whose model is used (empty: this PC's own)
+    pub server: String,
 }
 
 #[derive(Default, Clone)]
@@ -219,6 +225,7 @@ pub struct Ui {
     pub choices: Choices,
     edit: Option<Edit>,
     chat: Line,
+    connect: Line,
     tab: usize,
     open: Option<Open>,
     picked: Option<(u8, usize)>,
@@ -233,6 +240,9 @@ fn cap(s: &str) -> String {
 }
 
 /// the strokes of the line icons, drawn on a 24 by 24 grid
+/// a warning box without an action line is this much shorter
+const PLAIN_CUT: f32 = 26.0;
+
 fn icon_body(name: &str) -> &'static str {
     match name {
         "play" => r#"<path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/>"#,
@@ -251,6 +261,7 @@ fn icon_body(name: &str) -> &'static str {
         "leaf" => r#"<path d="M5 19C5 9 11 4 20 4c0 9-5 15-15 15zM5 19 14 10"/>"#,
         "alert" => r#"<path d="M12 3.5 22 20H2z"/><path d="M12 10v4.5M12 17.2v.1"/>"#,
         "send" => r#"<path d="M4 12 20 4l-6 16-3-7z"/>"#,
+        "network" => r#"<rect x="9" y="3" width="6" height="6" rx="1"/><rect x="3" y="15" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/><path d="M12 9v3M6 15v-3h12v3"/>"#,
         _ => "",
     }
 }
@@ -533,6 +544,7 @@ impl Ui {
             choices: Choices::default(),
             edit: None,
             chat: Line::default(),
+            connect: Line::default(),
             tab: 0,
             open: None,
             picked: None,
@@ -572,12 +584,13 @@ impl Ui {
 
     fn natural(&self) -> (u32, u32) {
         match &self.screen {
-            Screen::Menu => (400, 514),
+            Screen::Menu => (400, 568),
             Screen::Settings => (940, 640),
             Screen::Loading => (380, 410),
             Screen::Running => (120, 120),
             Screen::Panel => (420, 392),
-            Screen::Error(e) => (400, 514 + self.callout_h(e) as u32 + 14),
+            Screen::Error(e) => (400, 568 + self.callout_h(e) as u32 + 14),
+            Screen::Connect(m) => (400, 462 + if m.is_empty() { 0 } else { (self.callout_h(m) - PLAIN_CUT) as u32 + 14 }),
         }
     }
 
@@ -592,7 +605,7 @@ impl Ui {
     }
 
     pub fn wants_keyboard(&self) -> bool {
-        matches!(self.screen, Screen::Panel | Screen::Settings)
+        matches!(self.screen, Screen::Panel | Screen::Settings | Screen::Connect(_))
     }
 
     pub fn open_settings(&mut self, cfg: &Config) {
@@ -605,6 +618,32 @@ impl Ui {
         self.picked = None;
         self.tab = 0;
         self.screen = Screen::Settings;
+    }
+
+    /// the Connect screen, with the server last used in its field
+    fn open_connect(&mut self, cfg: &Config) {
+        self.connect = Line { text: cfg.remote.address.clone(), at: cfg.remote.address.chars().count() };
+        self.screen = Screen::Connect(String::new());
+    }
+
+    /// a warning box: a round mark, a title, the words, and (when asked) an action line
+    fn callout(&self, p: &mut P, y: f32, w: f32, head: &str, msg: &str, action: Option<&str>) -> R {
+        let lines = self.error_lines(msg);
+        let r = R::new(28.0, y, w - 56.0, self.callout_h(msg) - if action.is_none() { PLAIN_CUT } else { 0.0 });
+        p.rrect(r, 16.0, [255, 154, 107, 26], Some(([255, 154, 107, 140], 1.0)));
+        p.circle(r.x + 14.0 + 15.0, r.y + 14.0 + 15.0, 15.0, WARN, None);
+        p.icon("alert", r.x + 14.0 + 6.5, r.y + 14.0 + 6.5, 17.0, DARK, 2.4);
+        let tx = r.x + 14.0 + 30.0 + 12.0;
+        p.text(tx, r.y + 14.0 + 14.0, head, 15.0, CREAM, 2);
+        for (i, l) in lines.iter().enumerate() {
+            p.text(tx, r.y + 14.0 + 38.0 + i as f32 * 19.5, l, 13.5, DIM, 1);
+        }
+        if let Some(a) = action {
+            let ay = r.y + 14.0 + 38.0 + lines.len() as f32 * 19.5 + 12.0;
+            p.text(tx, ay, a, 13.5, AMBER, 2);
+            p.icon("right", tx + p.width(a, 13.5, true) + 4.0, ay - 12.0, 14.0, AMBER, 2.6);
+        }
+        r
     }
 
     fn mood(info: &RunInfo) -> Mood {
@@ -696,35 +735,67 @@ impl Ui {
                 x += mw + 8.0;
                 pill(&mut p, x, 282.0, &btext, Some(bdot), true);
                 if let Screen::Error(e) = &self.screen {
-                    let lines = self.error_lines(e);
-                    let ch = self.callout_h(e);
-                    let r = R::new(28.0, 330.0, w - 56.0, ch);
-                    p.rrect(r, 16.0, [255, 154, 107, 26], Some(([255, 154, 107, 140], 1.0)));
-                    p.circle(r.x + 14.0 + 15.0, r.y + 14.0 + 15.0, 15.0, WARN, None);
-                    p.icon("alert", r.x + 14.0 + 6.5, r.y + 14.0 + 6.5, 17.0, DARK, 2.4);
-                    let tx = r.x + 14.0 + 30.0 + 12.0;
                     let head = if e.starts_with("No model") { "Pick a model first" } else { "Autumn can't start yet" };
-                    p.text(tx, r.y + 14.0 + 14.0, head, 15.0, CREAM, 2);
-                    for (i, l) in lines.iter().enumerate() {
-                        p.text(tx, r.y + 14.0 + 38.0 + i as f32 * 19.5, l, 13.5, DIM, 1);
-                    }
-                    let ay = r.y + 14.0 + 38.0 + lines.len() as f32 * 19.5 + 12.0;
-                    p.text(tx, ay, "Open Settings", 13.5, AMBER, 2);
-                    p.icon("right", tx + p.width("Open Settings", 13.5, true) + 4.0, ay - 12.0, 14.0, AMBER, 2.6);
+                    let r = self.callout(&mut p, 330.0, w, head, e, Some("Open Settings"));
                     if cx.clicked(r) {
                         self.open_settings(cfg);
                     }
                 }
                 let quit_y = h - 28.0 - 48.0;
                 let half = (w - 56.0 - 10.0) / 2.0;
-                if button(&mut p, &cx, R::new(28.0, quit_y - 10.0 - 58.0, w - 56.0, 58.0), "Start", Some("play"), Look::Primary) {
+                if button(&mut p, &cx, R::new(28.0, quit_y - 10.0 - 44.0 - 10.0 - 58.0, w - 56.0, 58.0), "Start", Some("play"), Look::Primary) {
                     ev.push(UiEvent::Start);
+                }
+                if button(&mut p, &cx, R::new(28.0, quit_y - 10.0 - 44.0, w - 56.0, 44.0), "Connect to a server", Some("network"), Look::Plain) {
+                    self.open_connect(cfg);
                 }
                 if button(&mut p, &cx, R::new(28.0, quit_y, half, 48.0), "Settings", Some("gear"), Look::Plain) {
                     self.open_settings(cfg);
                 }
                 if button(&mut p, &cx, R::new(28.0 + half + 10.0, quit_y, half, 48.0), "Quit", Some("power"), Look::Plain) {
                     ev.push(UiEvent::Quit);
+                }
+            }
+            Screen::Connect(msg) => {
+                p.card(R::new(0.0, 0.0, w, h), 28.0, BG_TOP, BG_BOT, Some((EDGE, 1.5)));
+                if let Some(c) = self.anim.render((150.0 * scale) as u32) {
+                    p.pixmap(&c, (w - 150.0) / 2.0, 6.0);
+                }
+                let t = "Connect to a server";
+                let tw = p.title_width(t, 26.0);
+                p.title((w - tw) / 2.0, 172.0, t, 26.0, AMBER);
+                let blurb = "Use another PC's graphics card and model. On that PC, start Autumn Air with --server, then type its local network address here.";
+                for (i, l) in self.fonts.wrap(blurb, 13.5, false, w - 64.0).iter().enumerate() {
+                    let lw = p.width(&l.1, 13.5, false);
+                    p.text((w - lw) / 2.0, 202.0 + i as f32 * 19.5, &l.1, 13.5, DIM, 1);
+                }
+                p.text(28.0, 308.0, "Server address", 13.0, DIM, 1);
+                let field = R::new(28.0, 318.0, w - 56.0, 46.0);
+                p.rrect(field, 12.0, INK, Some((AMBER, 1.5)));
+                let submit = self.connect.apply(input);
+                let inner = field.w - 28.0;
+                if self.connect.text.is_empty() {
+                    p.text(field.x + 14.0, field.y + field.h / 2.0 + 5.3, "192.168.1.20", 15.0, FAINT, 1);
+                }
+                let head: String = self.connect.text.chars().take(self.connect.at).collect();
+                let hs = p.tail(&head, 15.0, inner - 4.0);
+                let hw = p.width(&hs, 15.0, false);
+                let rest: String = self.connect.text.chars().skip(self.connect.at).collect();
+                let line = format!("{hs}{}", p.head(&rest, 15.0, inner - hw));
+                p.text(field.x + 14.0, field.y + field.h / 2.0 + 5.3, &line, 15.0, CREAM, 1);
+                if (self.t * 1.6) as i32 % 2 == 0 {
+                    p.rrect(R::new(field.x + 14.0 + hw, field.y + 12.0, 2.0, 22.0), 1.0, AMBER, None);
+                }
+                if !msg.is_empty() {
+                    self.callout(&mut p, 380.0, w, "Could not connect", &msg, None);
+                }
+                let by = h - 28.0 - 48.0;
+                let half = (w - 56.0 - 10.0) / 2.0;
+                if button(&mut p, &cx, R::new(28.0, by, half, 48.0), "Cancel", None, Look::Plain) || input.keys.contains(&Key::Escape) {
+                    self.screen = Screen::Menu;
+                }
+                if button(&mut p, &cx, R::new(28.0 + half + 10.0, by, half, 48.0), "Connect", Some("network"), Look::Primary) || submit {
+                    ev.push(UiEvent::Connect(self.connect.text.trim().to_string()));
                 }
             }
             Screen::Loading => {
@@ -735,14 +806,16 @@ impl Ui {
                 let t = "Waking up";
                 let tw = p.title_width(t, 28.0);
                 p.title((w - tw) / 2.0, 194.0, t, 28.0, AMBER);
-                let now = if info.loading_text.starts_with("loading") {
+                let remote = !info.server.is_empty();
+                let t = info.loading_text.as_str();
+                let now = if t.starts_with("loading") || t.starts_with("joining") {
                     2
-                } else if info.loading_text.starts_with("starting") {
+                } else if t.starts_with("starting") || t.starts_with("asking") {
                     1
                 } else {
                     0
                 };
-                let fixed = ["Preparing the model", "Starting the engine", "Loading it onto the GPU"];
+                let fixed = if remote { ["Reaching the server", "Asking for its model", "Joining the server"] } else { ["Preparing the model", "Starting the engine", "Loading it onto the GPU"] };
                 for (i, label) in fixed.iter().enumerate() {
                     let y = 226.0 + i as f32 * 36.0;
                     let (mx, my) = (26.0 + 11.0, y + 11.0);
@@ -787,7 +860,12 @@ impl Ui {
                 let (dot, word) = Self::status(info);
                 let dot = if word == "problem" { cx.keep(dot) } else { dot };
                 p.title(114.0, 46.0, "Autumn Air", 22.0, AMBER);
-                pill(&mut p, 114.0, 56.0, word, Some(dot), true);
+                let pw = pill(&mut p, 114.0, 56.0, word, Some(dot), true);
+                if !info.server.is_empty() {
+                    let shown = info.server.trim_end_matches(":18766");
+                    let text = p.clip(&format!("on {shown}"), 13.0, false, w - 24.0 - 114.0 - pw - 8.0 - 24.0);
+                    pill(&mut p, 114.0 + pw + 8.0, 56.0, &text, None, true);
+                }
                 // what the last steps cost
                 let reads = info.prompt_tokens.saturating_sub(info.reused_tokens);
                 let stats = [(format!("{:.1} s", info.step_ms as f32 / 1000.0), "a step"), (format!("{:.1}k", reads as f32 / 1000.0), "tokens read"), (format!("{:.1}k", info.reused_tokens as f32 / 1000.0), "reused")];

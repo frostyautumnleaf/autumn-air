@@ -40,6 +40,8 @@ struct Mon {
 
 struct Run {
     backend: Option<Backend>,
+    /// the server PC whose model this run uses (told when the run ends)
+    server: Option<String>,
     capture: Option<CaptureHandle>,
     speech: Option<SpeechHandle>,
     agent: Option<JoinHandle<()>>,
@@ -69,6 +71,9 @@ fn finish(mut run: Run) {
     if let Some(a) = run.agent.take() {
         let _ = a.join();
     }
+    if let Some(s) = run.server.take() {
+        launch::release(&s);
+    }
     if let Some(mut c) = run.capture.take() {
         c.stop();
     }
@@ -97,6 +102,8 @@ pub struct App {
     /// installing and updating strata-autumn-edition (Settings)
     setup: Setup,
     info: RunInfo,
+    /// the server PC being connected to (the Connect button), until the run ends
+    remote: Option<String>,
     /// centre of the companion's window on the monitor
     center: (f32, f32),
     auto_started: bool,
@@ -161,6 +168,7 @@ impl App {
             cleanups: vec![],
             setup,
             info: RunInfo::default(),
+            remote: None,
             center: (size.0 / 2.0, size.1 / 2.0),
             auto_started: false,
             was_hidden: false,
@@ -197,8 +205,31 @@ impl App {
         let (tx, rx) = channel();
         let prior: Vec<JoinHandle<()>> = self.cleanups.drain(..).collect();
         let (cfg, paths, c2, ext) = (self.cfg.clone(), self.paths.clone(), cancel.clone(), self.opts.backend.clone());
-        let thread = std::thread::Builder::new().name("launcher".into()).spawn(move || launch::run(cfg, paths, model, ext, c2, prior, tx)).ok();
+        let thread = std::thread::Builder::new().name("launcher".into()).spawn(move || launch::run(cfg, paths, Some(model), ext, c2, prior, tx)).ok();
         self.phase = Phase::Loading { since: Instant::now(), cancel, rx, text: "starting".into(), thread };
+        self.ui.screen = Screen::Loading;
+    }
+
+    /// Use the model of another PC: this PC's screen, its model.
+    fn connect(&mut self, address: String) {
+        if !matches!(self.phase, Phase::Menu) {
+            return;
+        }
+        if let Err(e) = air_core::lan::parse_server(&address) {
+            self.ui.screen = Screen::Connect(e);
+            return;
+        }
+        self.cfg.remote.address = address.clone();
+        if let Err(e) = self.cfg.save(&self.paths) {
+            log::warn!("could not save the settings: {e}");
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = channel();
+        let prior: Vec<JoinHandle<()>> = self.cleanups.drain(..).collect();
+        let c2 = cancel.clone();
+        let thread = std::thread::Builder::new().name("connector".into()).spawn(move || launch::remote(address, c2, prior, tx)).ok();
+        self.remote = Some(self.cfg.remote.address.clone());
+        self.phase = Phase::Loading { since: Instant::now(), cancel, rx, text: "reaching the server".into(), thread };
         self.ui.screen = Screen::Loading;
     }
 
@@ -227,9 +258,10 @@ impl App {
         self.stage.invalidate();
         self.ui.screen = Screen::Menu;
         self.info = RunInfo::default();
+        self.remote = None;
     }
 
-    fn begin_run(&mut self, backend: Option<Backend>, base: String, model_name: String) {
+    fn begin_run(&mut self, backend: Option<Backend>, base: String, model_name: String, context: Option<u32>, server: Option<String>) {
         let clock = self.clock;
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
@@ -271,8 +303,13 @@ impl App {
 
         // the mind
         let screens = Arc::new(Screens::new(self.ui.choices.outputs.clone(), &self.mon.name));
+        let mut run_cfg = self.cfg.clone();
+        // another PC's model: it decides how much context there is
+        if let Some(c) = context {
+            run_cfg.strata.context = c;
+        }
         let env = Env {
-            cfg: self.cfg.clone(),
+            cfg: run_cfg,
             paths: self.paths.clone(),
             clock,
             feed: self.feed.clone(),
@@ -290,7 +327,7 @@ impl App {
 
         self.director.cursor.visible = true;
         self.director.park((self.mon.size.0 * 0.5, self.mon.size.1 * 0.5));
-        self.phase = Phase::Running(Run { backend, capture, speech, agent, stop, paused, status, cursor, screens, cmd_rx, done_tx, notes });
+        self.phase = Phase::Running(Run { backend, server, capture, speech, agent, stop, paused, status, cursor, screens, cmd_rx, done_tx, notes });
         self.ui.screen = Screen::Running;
     }
 
@@ -372,6 +409,7 @@ impl App {
     fn handle(&mut self, e: UiEvent) {
         match e {
             UiEvent::Start => self.start(),
+            UiEvent::Connect(a) => self.connect(a),
             UiEvent::Stop => self.stop(),
             UiEvent::Quit => self.quit = true,
             UiEvent::Pause(p) => {
@@ -432,13 +470,13 @@ impl App {
                         *text = t;
                     }
                 }
-                Launch::Ready { backend, base, model } => {
+                Launch::Ready { backend, base, model, context, server } => {
                     if let Phase::Loading { thread, .. } = &mut self.phase {
                         if let Some(t) = thread.take() {
                             let _ = t.join();
                         }
                     }
-                    self.begin_run(backend, base, model);
+                    self.begin_run(backend, base, model, context, server);
                 }
                 Launch::Failed(e) => {
                     log::error!("start failed: {e}");
@@ -448,7 +486,7 @@ impl App {
                         }
                     }
                     self.phase = Phase::Menu;
-                    self.ui.screen = Screen::Error(e);
+                    self.ui.screen = if self.remote.take().is_some() { Screen::Connect(e) } else { Screen::Error(e) };
                 }
             }
         }
@@ -457,7 +495,7 @@ impl App {
     fn run_info(&self) -> RunInfo {
         match &self.phase {
             Phase::Menu => RunInfo::default(),
-            Phase::Loading { since, text, .. } => RunInfo { loading_text: text.clone(), loading_secs: since.elapsed().as_secs_f32(), ..Default::default() },
+            Phase::Loading { since, text, .. } => RunInfo { loading_text: text.clone(), loading_secs: since.elapsed().as_secs_f32(), server: self.remote.clone().unwrap_or_default(), ..Default::default() },
             Phase::Running(r) => {
                 let s = &r.status;
                 let mut error = s.error.lock().unwrap().clone();
@@ -494,6 +532,7 @@ impl App {
                     paused: r.paused.load(Ordering::Relaxed),
                     speaking: self.inbox.speaking_since().is_some(),
                     no_frames: r.capture.is_some() && frames == 0,
+                    server: r.server.clone().unwrap_or_default(),
                     ..Default::default()
                 }
             }

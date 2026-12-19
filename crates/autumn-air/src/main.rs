@@ -2,6 +2,7 @@
 mod app;
 mod desk;
 mod launch;
+mod server;
 
 use air_core::config::Config;
 use air_core::paths::Paths;
@@ -20,6 +21,9 @@ pub struct Opts {
     pub wav: Option<PathBuf>,
     /// the URL of a Strata server that is already running (testing)
     pub backend: Option<String>,
+    /// no window: share this PC's model with the local network
+    pub server: bool,
+    pub port: Option<u16>,
 }
 
 const HELP: &str = "Autumn Air - an AI companion for the desktop
@@ -33,6 +37,8 @@ usage: autumn-air [options]
   --no-input           the agent may draw and write, but never click or type
   --home DIR           use DIR as the Autumn Air folder (default: the config folder of the system, in autumn_air)
   --backend URL        use a Strata server that is already running instead of starting one
+  --server             no window: run the model of this PC for other PCs on the local network (they press Connect)
+  --port N             with --server: the port to listen on (default 18766)
   --speech-wav FILE    play a WAV file as the microphone (testing)
   --version, --help
 
@@ -68,6 +74,8 @@ fn parse() -> Result<Opts, String> {
             "--auto-start" => o.auto_start = true,
             "--no-speech" => o.no_speech = true,
             "--no-input" => o.no_input = true,
+            "--server" => o.server = true,
+            "--port" => o.port = Some(val("--port")?.parse().map_err(|_| "--port needs a number".to_string())?),
             "--model" => o.model = Some(val("--model")?.into()),
             "--monitor" => o.monitor = Some(val("--monitor")?),
             "--speech-wav" => o.wav = Some(val("--speech-wav")?.into()),
@@ -109,7 +117,8 @@ fn main() {
     }
     let cfg = Config::load(&paths);
     log::info!("Autumn Air {} in {}", env!("CARGO_PKG_VERSION"), paths.root.display());
-    if let Err(e) = run(opts, paths, cfg) {
+    let result = if opts.server { server::run(opts, paths, cfg, &SIGNALLED) } else { run(opts, paths, cfg) };
+    if let Err(e) = result {
         eprintln!("autumn-air: {e}");
         std::process::exit(1);
     }

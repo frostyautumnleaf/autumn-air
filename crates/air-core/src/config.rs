@@ -19,6 +19,15 @@ pub struct Config {
     pub strata: StrataCfg,
     pub speech: SpeechCfg,
     pub agent: AgentCfg,
+    pub remote: RemoteCfg,
+}
+
+/// using another PC's model (the Connect button)
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteCfg {
+    /// the server last connected to, as typed (an IP address, maybe with a port)
+    pub address: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -105,6 +114,7 @@ impl Default for Config {
             strata: StrataCfg::default(),
             speech: SpeechCfg::default(),
             agent: AgentCfg::default(),
+            remote: RemoteCfg::default(),
         }
     }
 }

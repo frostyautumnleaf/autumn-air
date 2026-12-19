@@ -51,6 +51,8 @@ autumn-air --model FILE    # a model for this run only
 autumn-air --no-input      # the agent may write and draw but never click or type
 autumn-air --no-speech     # do not listen
 autumn-air --backend URL   # use a Strata server that is already running (testing)
+autumn-air --server        # no window: share this PC's model with the local network (see below)
+autumn-air --server --port 19000   # ... on another port (default 18766)
 autumn-air --speech-wav F  # play a WAV file as the microphone (testing)
 ```
 
@@ -78,6 +80,43 @@ frames a second, video size (the screen's own size by default), whether the vide
 Whisper model, microphone, whether the agent may click and type, whether the text it writes on the screen has a dark box
 and an amber outline behind it (**off** by default: only the letters, with a soft shadow; `[agent] text_frame` in
 `config.toml`), the model folder, where strata-autumn-edition is, and the backend's Install / Check for updates / Update button.
+
+## Using another PC's model (server and Connect)
+
+A PC with a strong graphics card can do the thinking for a weaker one. Only the model is shared: the screen, the
+keyboard and the pointer stay on the PC you sit at. It captures its own screen, sends the video with every request,
+and does what the model's answer says (click, type, draw), exactly as when the model runs locally.
+
+**On the strong PC** (any Linux PC with strata-autumn-edition installed and a model, no desktop needed):
+
+```sh
+autumn-air --server                 # the model of the settings, or the first usable model found
+autumn-air --server --model FILE    # a particular model
+autumn-air --server --port 19000    # another port than 18766
+```
+
+It starts Strata like Start does (same settings: context size, KV cache type, GPU), logs the progress and then
+"ready. On another PC, press Connect and type 192.168.1.20". Stop it with Ctrl-C; that also stops Strata.
+
+**On the other PC**: the menu has a **Connect to a server** button. Type the address of the server PC (`192.168.1.20`,
+or `192.168.1.20:19000` for another port; the last one used is remembered) and press Connect. The program checks that
+it is an Autumn Air server, takes the model, and runs as usual: the panel shows a pill "on 192.168.1.20", the agent uses
+the server's context size, and Stop lets the server go (it keeps running for the next PC; closing the program does the same).
+
+How it is kept to the local network:
+
+- the server listens only on this PC's local addresses (10.x, 172.16-31.x, 192.168.x, link-local, loopback), never on
+  a public one, and answers only peers with such an address;
+- the client refuses to connect to an address that is not local (it would send the screen there);
+- one PC uses the model at a time (the engine keeps one conversation's cache); another PC that tries gets "in use by
+  another PC right now". A PC that goes silent for ten minutes loses its place;
+- the traffic is plain HTTP on the network, with no password: the video of the screen is not encrypted. Use it on a
+  network you trust.
+
+The firewall is not touched. If the client says nothing answers, allow the port (TCP 18766) from the local network on the
+server PC, for example `sudo ufw allow from 192.168.0.0/16 to any port 18766 proto tcp` with ufw.
+The wire format is small: `GET /autumn/info` (who and what model), `POST /autumn/connect`, `POST /autumn/release`, and
+every other request (`/v1/chat/completions`, `/health`, `/v1/models`) is passed to Strata unchanged.
 
 ## Installing and updating the backend
 

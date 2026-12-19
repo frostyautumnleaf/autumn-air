@@ -1,0 +1,142 @@
+//! The local network: what counts as "local", this PC's local addresses, and the few words a
+//! server (`autumn-air --server`) and a client (the Connect button) say to each other.
+//!
+//! A server shares its model with other PCs of the same network, and only with them: it listens on
+//! its local addresses and refuses every peer that is not one. A client likewise refuses to send
+//! its screen to an address that is not local.
+use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
+
+/// the port a server listens on unless told otherwise (Strata itself uses 18765 on 127.0.0.1)
+pub const DEFAULT_PORT: u16 = 18766;
+
+/// the protocol the server and the client speak; the client refuses a server that speaks another
+pub const PROTOCOL: u32 = 1;
+
+/// Is this a local network address: 10.x, 172.16-31.x, 192.168.x, link-local, loopback, or the
+/// IPv6 kinds of those (fc00::/7, fe80::/10)?
+pub fn is_lan(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => a.is_private() || a.is_loopback() || a.is_link_local(),
+        IpAddr::V6(a) => {
+            if let Some(v4) = a.to_ipv4_mapped() {
+                return is_lan(IpAddr::V4(v4));
+            }
+            let s = a.segments()[0];
+            a.is_loopback() || (s & 0xfe00) == 0xfc00 || (s & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// The IPv4 addresses of this PC that are local network addresses (loopback included).
+#[cfg(unix)]
+pub fn lan_addresses() -> Vec<Ipv4Addr> {
+    let mut out = vec![];
+    unsafe {
+        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut list) != 0 {
+            return out;
+        }
+        let mut cur = list;
+        while !cur.is_null() {
+            let ifa = &*cur;
+            if !ifa.ifa_addr.is_null() && (*ifa.ifa_addr).sa_family as i32 == libc::AF_INET && ifa.ifa_flags & libc::IFF_UP as u32 != 0 {
+                let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
+                let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                if is_lan(IpAddr::V4(ip)) {
+                    out.push(ip);
+                }
+            }
+            cur = ifa.ifa_next;
+        }
+        libc::freeifaddrs(list);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[cfg(not(unix))]
+pub fn lan_addresses() -> Vec<Ipv4Addr> {
+    vec![Ipv4Addr::LOCALHOST]
+}
+
+/// What the user typed for a server ("192.168.1.20", "192.168.1.20:18766", "http://pc.local") as
+/// the address to connect to. Only a local address is accepted.
+pub fn parse_server(text: &str) -> Result<SocketAddr, String> {
+    let t = text.trim().trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/');
+    if t.is_empty() {
+        return Err("Type the address of the PC that runs the server, for example 192.168.1.20.".into());
+    }
+    let with_port = if t.parse::<SocketAddr>().is_ok() {
+        t.to_string()
+    } else if let Ok(ip) = t.parse::<IpAddr>() {
+        SocketAddr::new(ip, DEFAULT_PORT).to_string()
+    } else if t.matches(':').count() == 1 && t.rsplit(':').next().is_some_and(|p| p.parse::<u16>().is_ok()) {
+        t.to_string()
+    } else {
+        format!("{t}:{DEFAULT_PORT}")
+    };
+    let addrs: Vec<SocketAddr> = with_port.to_socket_addrs().map_err(|_| format!("\"{t}\" is not an address I can find. Use the local IP of the server PC, like 192.168.1.20."))?.collect();
+    if addrs.is_empty() {
+        return Err(format!("\"{t}\" is not an address I can find."));
+    }
+    // an IPv4 address first: that is what the server listens on
+    let pick = addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).copied().unwrap();
+    if !addrs.iter().all(|a| is_lan(a.ip())) {
+        return Err(format!("{} is not on your local network. Autumn Air only connects to PCs on the local network (addresses like 192.168.x.x or 10.x.x.x), because it sends them your screen.", pick.ip()));
+    }
+    Ok(pick)
+}
+
+/// the answer of `GET /autumn/info`: who is there and what it offers
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Info {
+    pub program: String,
+    pub protocol: u32,
+    pub version: String,
+    /// the model's name as the backend knows it (what requests ask for)
+    pub model: String,
+    /// the model's file name, for people
+    pub label: String,
+    /// tokens of context the backend keeps: the client trims its history to this
+    pub context: u32,
+    pub kv: String,
+    /// another PC is using the server now
+    pub busy: bool,
+    /// the caller is the PC that is using it
+    pub you: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_and_not() {
+        for ok in ["192.168.1.20", "10.0.0.5", "172.16.3.4", "172.31.255.1", "169.254.1.1", "127.0.0.1", "::1", "fd00::1", "fe80::1", "::ffff:192.168.0.2"] {
+            assert!(is_lan(ok.parse().unwrap()), "{ok}");
+        }
+        for no in ["8.8.8.8", "172.32.0.1", "100.64.0.1", "1.1.1.1", "2001:4860:4860::8888", "::ffff:8.8.8.8"] {
+            assert!(!is_lan(no.parse().unwrap()), "{no}");
+        }
+    }
+
+    #[test]
+    fn typed_addresses() {
+        assert_eq!(parse_server("192.168.1.20").unwrap(), "192.168.1.20:18766".parse().unwrap());
+        assert_eq!(parse_server(" http://192.168.1.20:9000/ ").unwrap(), "192.168.1.20:9000".parse().unwrap());
+        assert_eq!(parse_server("10.1.2.3:1").unwrap().port(), 1);
+        assert_eq!(parse_server("127.0.0.1").unwrap().port(), DEFAULT_PORT);
+        assert!(parse_server("8.8.8.8").unwrap_err().contains("local network"));
+        assert!(parse_server("8.8.8.8:18766").unwrap_err().contains("local network"));
+        assert!(parse_server("").is_err());
+        assert!(parse_server("   ").is_err());
+    }
+
+    #[test]
+    fn this_pc_has_loopback() {
+        #[cfg(unix)]
+        assert!(lan_addresses().contains(&Ipv4Addr::LOCALHOST));
+    }
+}
