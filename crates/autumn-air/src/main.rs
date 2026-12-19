@@ -3,6 +3,7 @@ mod app;
 mod desk;
 mod launch;
 mod server;
+mod speech;
 
 use air_core::config::Config;
 use air_core::paths::Paths;

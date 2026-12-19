@@ -14,7 +14,7 @@ use air_core::world::{P, World};
 use air_desktop::frames::{CaptureHandle, EncodeCfg};
 use air_desktop::wayland::host::{Frontend, Tick, UiLayout};
 use air_desktop::wayland::inject;
-use air_speech::{Input, SpeechHandle};
+use crate::speech::{self, Input, SpeechHandle};
 use air_stage::font::{FontMetrics, Fonts};
 use air_stage::render::{IRect, Stage};
 use air_stage::tiny_skia::Pixmap;
@@ -126,7 +126,7 @@ impl App {
         let mut ui = Ui::new(fonts.clone(), &cfg);
         let mut app_choices = Choices::default();
         app_choices.models = scan_models(&cfg, &paths);
-        app_choices.mics = air_speech::microphones();
+        app_choices.mics = speech::microphones();
         ui.choices = app_choices;
         // no model chosen (or the chosen one is gone): take the first one that can be used
         if cfg.model.path.as_ref().map(|p| !p.exists()).unwrap_or(true) {
@@ -296,7 +296,7 @@ impl App {
                 Some(p) => Input::Wav(p.clone()),
                 None => Input::Microphone(self.cfg.speech.microphone.clone()),
             };
-            Some(air_speech::start(&self.cfg.speech, &self.paths, clock, self.inbox.clone(), input))
+            Some(speech::start(&self.cfg.speech, &self.paths, clock, self.inbox.clone(), input))
         } else {
             None
         };

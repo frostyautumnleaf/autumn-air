@@ -9,11 +9,16 @@ license.workspace = true
 name = "autumn-air"
 path = "src/main.rs"
 
+[features]
+# the microphone and Whisper; leave it out (--no-default-features) for a server that has no desktop and no sound system
+default = ["speech"]
+speech = ["dep:air-speech"]
+
 [dependencies]
 air-core = { path = "../air-core" }
 air-stage = { path = "../air-stage" }
 air-desktop = { path = "../air-desktop" }
-air-speech = { path = "../air-speech" }
+air-speech = { path = "../air-speech", optional = true }
 log = "0.4"
 env_logger = "0.11"
 serde_json = "1"
