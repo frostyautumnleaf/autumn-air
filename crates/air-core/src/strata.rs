@@ -270,6 +270,9 @@ fn prepare_qwen4(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
     });
     if cards.len() > 1 {
         run["layer_split"] = json!(cfg.layer_split);
+        // a step carries several pairs of frames: one picture reader on each other card too, so the pairs are read on all cards at once
+        // (the engine's expert cache gives up the room they take; the first card's reader is the one that always runs)
+        run["vision"]["extra_cuda_devices"] = json!(cards[1..]);
     }
     if let Some(rt) = &mtp {
         // the server turns these into `--mtp <runtime> --spec K` for the engine
