@@ -9,6 +9,9 @@
   backend" below). If you have it already, Autumn Air finds it in `[strata] root` of its settings, the folder
   named by `STRATA_ROOT`, the `strata-autumn-edition` folder inside the Autumn Air folder (where Install puts it),
   `~/strata-autumn-edition` or `~/.local/share/strata-autumn-edition`.
+  Install and Update also build Strata's Gemma 4 / Muse-Glimmer engine (`build-gemma/strata-gemma`, a small
+  separate build; if it fails the install goes on and the log says so). The agent itself still runs on the
+  Qwen engines only: Gemma 4 reads pictures but not video, so Autumn Air does not offer a Gemma model.
 - a **Qwen3.5 / Qwen3.6 GGUF with its vision file** (`mmproj*.gguf` in the same folder). The model must read
   video, so a model without a vision projector is refused with a message. Dense Qwen3.5 models work since
   strata-autumn-edition gained dense Qwen3.5 support; the 4B is fine to try, a bigger model is better at

@@ -475,6 +475,36 @@ impl Job {
                 return Err("the Qwen4 engine build finished but build-q4lite/strata is not there; see logs/strata-setup.log".into());
             }
         }
+        // The Gemma 4 / Muse-Glimmer engine (strata-gemma, engine/src/gemma): a standalone, small build. It is not needed for the
+        // agent, so a failure is written to the log and the install goes on.
+        if root.join("engine/src/gemma/CMakeLists.txt").exists() {
+            self.say("compiling the Gemma engine");
+            let gm = root.join("build-gemma");
+            let mut ok = true;
+            if !gm.join("CMakeCache.txt").exists() {
+                let mut c = Command::new(&cmake);
+                c.arg("-S").arg(root.join("engine/src/gemma")).arg("-B").arg(&gm).args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"]).arg(format!("-DGEMMA_CUDA_ARCH={arch}"));
+                self.cmake_env(&mut c, &env_path, &tools.nvcc);
+                if let Err(e) = self.run("setting up the Gemma engine build", c, 0.0) {
+                    if e == CANCELLED {
+                        return Err(e);
+                    }
+                    self.note(&format!("the Gemma engine could not be set up ({e}); Gemma 4 / Muse-Glimmer models will not run until it is"));
+                    ok = false;
+                }
+            }
+            if ok {
+                let mut c = Command::new(&cmake);
+                c.arg("--build").arg(&gm).args(["--target", "strata-gemma", "-j", &jobs]);
+                self.cmake_env(&mut c, &env_path, &tools.nvcc);
+                if let Err(e) = self.run("compiling the Gemma engine", c, 0.0) {
+                    if e == CANCELLED {
+                        return Err(e);
+                    }
+                    self.note(&format!("the Gemma engine did not build ({e}); Gemma 4 / Muse-Glimmer models will not run until it does"));
+                }
+            }
+        }
         self.finish_step(WEIGHTS[2].1);
 
         // 4. the video reader

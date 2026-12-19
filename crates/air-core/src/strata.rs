@@ -27,6 +27,11 @@ pub fn q4_engine(root: &Path) -> PathBuf {
     root.join("build-q4lite/strata")
 }
 
+/// where the Gemma 4 / Muse-Glimmer engine (`strata-gemma`) is built to; the install makes it, nothing in the agent runs on it yet
+pub fn gemma_engine(root: &Path) -> PathBuf {
+    root.join("build-gemma/strata-gemma")
+}
+
 fn first_existing(c: &[PathBuf]) -> Option<PathBuf> {
     c.iter().find(|p| p.exists()).cloned()
 }
