@@ -134,9 +134,11 @@ pub fn prepare(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths)
     let name = format!("autumn-air-{safe}").to_lowercase();
     let cards = pick_cards(&cfg.gpu, cfg.headless, &if matches!(cfg.gpu, Gpus::Many(_) | Gpus::One(_)) { vec![] } else { cards() });
     log::info!("graphics cards for Strata: {}{}", cards.iter().map(u32::to_string).collect::<Vec<_>>().join(", "), if cards.len() > 1 { " (the model is split over them)" } else { "" });
+    let args: Vec<String> = [vec!["--native".to_string(), model.path.to_string_lossy().to_string(), "--max-context".into(), cfg.context.to_string(), "--prefill".into(), cfg.prefill.clone(), "--kv".into(), cfg.kv.clone(), "--vision".into()], cfg.args.clone()].concat();
     let mut run = json!({
         "exe": ins.engine,
-        "args": ["--native", model.path, "--max-context", cfg.context.to_string(), "--prefill", cfg.prefill, "--kv", cfg.kv, "--vision"],
+        "args": args,
+        "env": cfg.env,
         "cwd": ins.root,
         "tokenizer": pack,
         "model_name": name,
@@ -201,15 +203,20 @@ fn prepare_qwen4(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
     let name = format!("autumn-air-{safe}").to_lowercase();
     let cards = pick_cards(&cfg.gpu, cfg.headless, &if matches!(cfg.gpu, Gpus::Many(_) | Gpus::One(_)) { vec![] } else { cards() });
     log::info!("graphics cards for Strata: {}{}", cards.iter().map(u32::to_string).collect::<Vec<_>>().join(", "), if cards.len() > 1 { " (the model is split over them)" } else { "" });
+    let args: Vec<String> = [vec!["--pack".to_string(), pack.to_string_lossy().to_string(), "--native".into(), model.path.to_string_lossy().to_string(), "--expert-profile".into(), profile.to_string_lossy().to_string(), "--expert-cache".into(), "auto".into(), "--prefill".into(), if cfg.prefill == "auto" { "4096".into() } else { cfg.prefill.clone() },
+                 "--max-context".into(), cfg.context.to_string(), "--kv".into(), cfg.kv.clone(), "--spec".into(), "2".into(), "--vram-reserve-mib".into(), "597".into(),
+                 // what Autumn Natter runs this model with (measured on three RTX 3060: the engine reads a prompt about 1.5x faster)
+                 "--ple-io".into(), "direct".into(), "--prompt-cache".into(), "32".into(), "--conversation-cache-mib".into(), "8192".into(), "--vision".into()], cfg.args.clone()].concat();
+    let mut env = cfg.env.clone();
+    env.entry("STRATA_NO_ARENA_THP".to_string()).or_insert_with(|| "1".to_string());
     let mut run = json!({
         "exe": engine,
         "arch": "qwen4exp_q4_lite",
         "model_name": name,
         "tokenizer": pack.join("tokenizer"),
-        "args": ["--pack", pack, "--native", model.path, "--expert-profile", profile, "--expert-cache", "auto", "--prefill", cfg.prefill,
-                 "--max-context", cfg.context.to_string(), "--kv", cfg.kv, "--spec", "2", "--vram-reserve-mib", "512", "--vision"],
+        "args": args,
         "cwd": ins.root,
-        "env": {"STRATA_NO_ARENA_THP": "1"},
+        "env": env,
         "gpu": if cards.len() == 1 { json!(cards[0]) } else { json!(cards) },
         "gpus_asked": true,
         "host": "127.0.0.1",

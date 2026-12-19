@@ -60,7 +60,7 @@ pub fn lan_addresses() -> Vec<Ipv4Addr> {
 /// The networks of containers and virtual machines on this PC (Docker, libvirt, ...) are not the local network
 /// other PCs are on; the server leaves them alone.
 pub fn is_virtual(interface: &str) -> bool {
-    ["docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "lxc", "lxd", "podman", "cni", "flannel", "cali"].iter().any(|p| interface.starts_with(p))
+    ["docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "lxc", "lxd", "podman", "cni", "flannel", "cali", "pterodactyl", "tun", "tap", "wg", "zt"].iter().any(|p| interface.starts_with(p))
 }
 
 #[cfg(not(unix))]
