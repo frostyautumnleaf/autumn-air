@@ -115,6 +115,15 @@ one or two parts). Qwen4 runs on a second engine build that Strata compiles for 
 (a small index, about 0.8 GB, made once beside the model files with Strata's `iq_pack.py`) and an expert profile; the program
 builds the engine as part of the install when the chosen model is a Qwen4, and makes the pack the first time the model starts.
 
+Engine settings in `config.toml` under `[strata]`: `prefill` (the prompt chunk, `"auto"`; Qwen4 uses 4096), `kv` (Qwen4 reads a
+prompt about 1.5x faster with fp16 than with fp8, so a Qwen4 run uses fp16 where `kv` is the default fp8), `draft` (Qwen4 only:
+how many words the model's own draft layer guesses ahead, **4**; 0 turns drafting off; a file without a draft layer runs
+without), `args = ["--pool-workers", "16"]` (more engine arguments, added after the program's) and `[strata.env]`
+(`STRATA_SPLIT_OWN = "1"`, more environment variables for the engine). The draft layer is made once from the model file
+(`mtp-rt` beside the pack); Strata packs the Swift fine-tunes' draft block, which the model marks as compressed attention, by
+letting it attend densely over its recent window. Measured on three RTX 3060 with Swift-Qwen4-35B-A3B-Q8_K_XL: 60-72% of the
+drafts accepted, 62-73 tokens/s instead of 51.
+
 Building a server-only program: `cargo build --release --no-default-features` leaves out the desktop (Wayland overlay,
 screen capture) and the microphone (ALSA, Whisper), so the PC needs none of their system libraries; it only runs with
 `--server`. `--features desktop` adds the overlay without the microphone.
