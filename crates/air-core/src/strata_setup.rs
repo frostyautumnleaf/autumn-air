@@ -480,7 +480,8 @@ impl Job {
         // 4. the video reader
         self.step(skipped + 3, of, WEIGHTS[3].0);
         let vis = root.join("build-vision");
-        if !vis.join("CMakeCache.txt").exists() {
+        // always configured with the card on: a reader of an earlier build that was set up without it is made again as the GPU one
+        if !vision_on_gpu(root) {
             let mut c = Command::new(&cmake);
             c.arg("-S").arg(term.join("tools/vision")).arg("-B").arg(&vis).args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DSTRATA_PORTABLE=OFF", "-DSTRATA_VISION_CUDA=ON"]).arg(format!("-DCMAKE_CUDA_ARCHITECTURES={arch}"));
             self.cmake_env(&mut c, &env_path, &tools.nvcc);
@@ -492,6 +493,9 @@ impl Job {
         self.run("compiling the video reader", c, WEIGHTS[3].1)?;
         if !vis.join("bin/strata-vision").exists() {
             return Err("the video reader build finished but build-vision/bin/strata-vision is not there; see logs/strata-setup.log".into());
+        }
+        if !vision_on_gpu(root) {
+            return Err("the video reader was built without CUDA (it would read the pictures on the processor); see logs/strata-setup.log".into());
         }
         self.finish_step(WEIGHTS[3].1);
         set_pending(&self.paths, root, false);
@@ -562,7 +566,24 @@ fn is_pending(paths: &Paths, root: &Path) -> bool {
 
 /// built = the engine and the video reader exist and no compile was left half done
 fn is_built(cfg: &StrataCfg, paths: &Paths, root: Option<&Path>) -> bool {
-    root.is_some_and(|r| !is_pending(paths, r)) && strata::locate(cfg, paths).is_ok_and(|i| !cfg.qwen4 || i.engine_q4.is_some())
+    root.is_some_and(|r| !is_pending(paths, r) && vision_on_gpu(r)) && strata::locate(cfg, paths).is_ok_and(|i| !cfg.qwen4 || i.engine_q4.is_some())
+}
+
+/// Whether `build-vision` is the GPU reader: configured with `STRATA_VISION_CUDA=ON` and linked to the CUDA runtime.
+fn vision_on_gpu(root: &Path) -> bool {
+    let cache = std::fs::read_to_string(root.join("build-vision/CMakeCache.txt")).unwrap_or_default();
+    if !cache.lines().any(|l| l.trim() == "STRATA_VISION_CUDA:BOOL=ON") {
+        return false;
+    }
+    // the program itself: on Linux it names libcudart among its libraries (static CUDA builds and other systems keep to the cache)
+    #[cfg(target_os = "linux")]
+    if let Ok(out) = Command::new("ldd").arg(root.join("build-vision/bin/strata-vision")).output() {
+        let said = String::from_utf8_lossy(&out.stdout);
+        if out.status.success() && !said.contains("libcudart") && !said.contains("libcublas") {
+            return false;
+        }
+    }
+    true
 }
 
 /// `ecc1fdc, 2026-12-18` for a git checkout, empty for anything else
@@ -821,5 +842,18 @@ mod tests {
         let e = job.run("compiling", c, 0.0).unwrap_err();
         assert!(e.contains("nvcc cannot find the thing"), "{e}");
         let _ = std::fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn the_video_reader_must_be_the_gpu_build() {
+        let root = std::env::temp_dir().join(format!("air-vision-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("build-vision")).unwrap();
+        assert!(!vision_on_gpu(&root), "nothing built yet");
+        std::fs::write(root.join("build-vision/CMakeCache.txt"), "STRATA_VISION_CUDA:BOOL=OFF\n").unwrap();
+        assert!(!vision_on_gpu(&root), "a build set up without CUDA is made again");
+        std::fs::write(root.join("build-vision/CMakeCache.txt"), "STRATA_VISION_CUDA:BOOL=ON\n").unwrap();
+        assert!(vision_on_gpu(&root), "CUDA on, and no program to look at (static or not Linux) is accepted");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
