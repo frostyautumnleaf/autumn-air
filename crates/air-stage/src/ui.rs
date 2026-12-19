@@ -419,8 +419,14 @@ struct Cx<'a> {
     clicks: &'a [(f32, f32, u8)],
     /// an open drop-down took this frame's click: nothing under it reacts
     swallow: bool,
+    /// the window is drawn with red and blue swapped afterwards (the blue colours)
+    swap: bool,
 }
 impl Cx<'_> {
+    /// a colour that must come out as it is (red for danger) after the swap
+    fn keep(&self, c: [u8; 4]) -> [u8; 4] {
+        if self.swap { [c[2], c[1], c[0], c[3]] } else { c }
+    }
     fn hover(&self, r: R) -> bool {
         !self.swallow && self.ptr.is_some_and(|q| r.has(q))
     }
@@ -433,7 +439,7 @@ fn button(p: &mut P, cx: &Cx, r: R, label: &str, icon: Option<&'static str>, loo
     let (mut fill, text, edge) = match look {
         Look::Primary => (AMBER, DARK, AMBER),
         Look::Plain => (TINT, CREAM, EDGE),
-        Look::Danger => (CRIMSON, CREAM, CRIMSON),
+        Look::Danger => (cx.keep(CRIMSON), CREAM, cx.keep(CRIMSON)),
     };
     if cx.hover(r) {
         for k in 0..3 {
@@ -653,7 +659,8 @@ impl Ui {
         let icons = self.icons.clone();
         let mut p = P { pm: &mut pm, s: scale, fonts: &fonts, icons: &icons };
         let (w, h) = (w as f32, h as f32);
-        let cx = Cx { ptr: input.pointer, clicks: &input.clicks, swallow };
+        let blue = if self.screen == Screen::Settings { self.draft.theme == "blue" } else { cfg.theme == "blue" };
+        let cx = Cx { ptr: input.pointer, clicks: &input.clicks, swallow, swap: blue };
 
         match self.screen.clone() {
             Screen::Menu | Screen::Error(_) => {
@@ -765,7 +772,8 @@ impl Ui {
                 if let Some(c) = self.anim.render((140.0 * scale) as u32) {
                     p.pixmap(&c, -10.0, -4.0);
                 }
-                let (dot, _) = Self::status(info);
+                let (dot, word) = Self::status(info);
+                let dot = if word == "problem" { cx.keep(dot) } else { dot };
                 p.circle(w - 20.0, 22.0, 9.0, dot, Some((BG_BOT, 2.5)));
                 if cx.clicked(R::new(0.0, 0.0, w, h)) {
                     ev.push(UiEvent::OpenPanel);
@@ -777,6 +785,7 @@ impl Ui {
                     p.pixmap(&c, 6.0, 4.0);
                 }
                 let (dot, word) = Self::status(info);
+                let dot = if word == "problem" { cx.keep(dot) } else { dot };
                 p.title(114.0, 46.0, "Autumn Air", 22.0, AMBER);
                 pill(&mut p, 114.0, 56.0, word, Some(dot), true);
                 // what the last steps cost
@@ -846,6 +855,13 @@ impl Ui {
                 }
             }
             Screen::Settings => self.draw_settings(&mut p, &cx, input, w, h, cfg, &mut ev),
+        }
+        // the blue colours are the autumn ones with red and blue swapped; the settings window shows the
+        // colours being chosen at once
+        if blue {
+            for px in pm.data_mut().chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
         }
         (pm, ev)
     }
@@ -1029,9 +1045,16 @@ impl Ui {
                 if let Some(i) = self.select(p, cx, control(right, y, 260.0, 42.0), 2, &names, cur, "choose", &mut pop, h) {
                     self.draft.cursor = ids[i].clone();
                 }
+                let y = y0 + 2.0 * ROW_H;
+                setrow(p, x0, right, y, "Colours", "Autumn is amber on bark; blue is its mirror.", DIM);
+                let themes: Vec<String> = vec!["Autumn".into(), "Blue".into()];
+                let cur = Some(if self.draft.theme == "blue" { 1 } else { 0 });
+                if let Some(i) = seg(p, cx, right, y + ROW_H / 2.0 - 1.0, &themes, cur) {
+                    self.draft.theme = if i == 1 { "blue".into() } else { "autumn".into() };
+                }
                 // the companion as it will look, alive
-                if let Some(c) = self.anim.render((220.0 * p.s) as u32) {
-                    p.pixmap(&c, x0 + (right - x0 - 220.0) / 2.0, y0 + 2.0 * ROW_H + 10.0);
+                if let Some(c) = self.anim.render((200.0 * p.s) as u32) {
+                    p.pixmap(&c, x0 + (right - x0 - 200.0) / 2.0, y0 + 3.0 * ROW_H + 4.0);
                 }
             }
             1 => {

@@ -133,6 +133,22 @@ fn main() {
     let hover = UiInput { pointer: Some((700.0, 190.0)), ..Default::default() };
     let (pm, _) = ui.render(1.0 / 30.0, &hover, &info, &cfg, 1.0);
     pm.save_png(format!("{out}/ui_dropdown.png")).unwrap();
+    // the blue colours, and the colour switch clicked in the settings
+    let mut blue = cfg.clone();
+    blue.theme = "blue".into();
+    for (name, scr) in [("menu", Screen::Menu), ("panel", Screen::Panel), ("running", Screen::Running)] {
+        ui.screen = scr;
+        let mut pm = None;
+        for _ in 0..10 { let (p, _) = ui.render(1.0 / 30.0, &UiInput::default(), &info, &blue, 1.0); pm = Some(p); }
+        pm.unwrap().save_png(format!("{out}/ui_blue_{name}.png")).unwrap();
+    }
+    ui.screen = Screen::Settings;
+    ui.open_settings(&cfg);
+    ui.show_tab(0);
+    let click = UiInput { clicks: vec![(875.0, 282.0, 0)], pointer: Some((875.0, 282.0)), ..Default::default() };
+    let (pm, _) = ui.render(1.0 / 30.0, &click, &info, &cfg, 1.0);
+    println!("theme after the click: {}", ui.draft.theme);
+    pm.save_png(format!("{out}/ui_blue_look.png")).unwrap();
     // loading at each step, and the menu with each backend state
     ui.screen = Screen::Loading;
     for (i, text) in ["connecting to the backend", "starting strata-autumn-edition", "loading Qwen3.5-4B onto the GPU"].iter().enumerate() {

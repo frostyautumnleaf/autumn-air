@@ -67,6 +67,10 @@ engine, loading it onto the GPU) with the time; the floating icon is the compani
 watching, amber thinking, blue listening, grey paused, red problem). The type is DM Sans and Fraunces (SIL Open Font
 License, bundled in `crates/air-stage/assets/fonts`); a system font fills in characters they lack.
 
+**Colours**: Settings > Look > Colours switches every window between Autumn (amber on bark, the default) and Blue (the same
+art with red and blue swapped; red things such as Stop stay red). It shows at once in the settings window and is kept
+in `theme = "autumn"` or `"blue"` in `config.toml`. The agent's own cursor and drawings keep their colours.
+
 **Settings** has six tabs in a sidebar (Look, Model, Video, Voice, Agent, Backend), each setting with a hint under its name;
 a dot on Backend and a card in the sidebar tell when Strata has new changes or is installing. What they hold: companion (Mistral, Drift), the agent's cursor (Leaflet, Pumpkin), AI model, screen, video
 frames a second, video size (the screen's own size by default), whether the video is made on the GPU (on by default), context size, KV cache type (fp8 default), requests kept, speech on/off,

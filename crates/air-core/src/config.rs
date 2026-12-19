@@ -10,6 +10,8 @@ pub struct Config {
     pub companion: String,
     /// the agent's own cursor: "leaflet" (a leaf) or "pumpkin" (a plain arrow)
     pub cursor: String,
+    /// the colours of the program's windows: "autumn" (amber on bark, the default) or "blue"
+    pub theme: String,
     /// output the agent works on (its name, e.g. "DP-1"); empty = the first one
     pub monitor: String,
     pub model: ModelCfg,
@@ -96,6 +98,7 @@ impl Default for Config {
         Config {
             companion: "mistral".into(),
             cursor: "leaflet".into(),
+            theme: "autumn".into(),
             monitor: String::new(),
             model: ModelCfg::default(),
             video: VideoCfg::default(),
