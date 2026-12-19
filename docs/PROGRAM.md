@@ -118,7 +118,10 @@ builds the engine as part of the install when the chosen model is a Qwen4, and m
 Engine settings in `config.toml` under `[strata]`: `prefill` (the prompt chunk, `"auto"`; Qwen4 uses 4096), `kv` (Qwen4 reads a
 prompt about 1.5x faster with fp16 than with fp8, so a Qwen4 run uses fp16 where `kv` is the default fp8), `draft` (Qwen4 only:
 how many words the model's own draft layer guesses ahead, **4**; 0 turns drafting off; a file without a draft layer runs
-without), `args = ["--pool-workers", "16"]` (more engine arguments, added after the program's) and `[strata.env]`
+without), `layer_split` (over several cards: `"auto"` by free memory, or the first layer of each later card, `"17,34"`; the
+automatic split does not know a card is clocked down or power-capped, so that card should get fewer layers: with GPU 2 locked
+to 800 MHz, `"17,34"` read a 12k-token prompt in 5.3 s instead of 6.4 s), `--ple-io direct` is always passed to a Qwen4 (its
+n-gram tables are read from the SSD), `args = ["--pool-workers", "16"]` (more engine arguments, added after the program's) and `[strata.env]`
 (`STRATA_SPLIT_OWN = "1"`, more environment variables for the engine). The draft layer is made once from the model file
 (`mtp-rt` beside the pack); Strata packs the Swift fine-tunes' draft block, which the model marks as compressed attention, by
 letting it attend densely over its recent window. Measured on three RTX 3060 with Swift-Qwen4-35B-A3B-Q8_K_XL: 60-72% of the

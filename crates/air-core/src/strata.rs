@@ -151,7 +151,7 @@ pub fn prepare(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths)
     });
     if cards.len() > 1 {
         // one layer range per card, placed by each card's free memory
-        run["layer_split"] = json!("auto");
+        run["layer_split"] = json!(cfg.layer_split);
     }
     let dir = paths.strata().join("run");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -256,7 +256,7 @@ fn prepare_qwen4(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
         "vision": {"exe": ins.vision, "mmproj": mmproj, "model": model.path, "gpu": true}
     });
     if cards.len() > 1 {
-        run["layer_split"] = json!("auto");
+        run["layer_split"] = json!(cfg.layer_split);
     }
     if let Some(rt) = &mtp {
         // the server turns these into `--mtp <runtime> --spec K` for the engine

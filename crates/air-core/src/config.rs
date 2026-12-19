@@ -78,6 +78,9 @@ pub struct StrataCfg {
     pub prefill: String,
     /// Qwen4: how many words the model's own draft layer (MTP) guesses ahead; 0 = no drafting
     pub draft: u32,
+    /// how the model is cut over several cards: `"auto"` (by free memory) or the first layer of each later card, e.g. `"17,34"`
+    /// (a card that is clocked down gets fewer layers)
+    pub layer_split: String,
     /// more engine arguments, as in a Strata run config (`args = ["--pipeline-windows", "2"]`)
     pub args: Vec<String>,
     /// more environment variables for the engine (`[strata.env]` `STRATA_SPLIT_OWN = "1"`)
@@ -176,7 +179,7 @@ impl Default for VideoCfg {
 }
 impl Default for StrataCfg {
     fn default() -> Self {
-        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: Gpus::auto(), prefill: "auto".into(), draft: 4, args: vec![], env: Default::default(), headless: false, qwen4: false }
+        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: Gpus::auto(), prefill: "auto".into(), draft: 4, layer_split: "auto".into(), args: vec![], env: Default::default(), headless: false, qwen4: false }
     }
 }
 impl Default for SpeechCfg {
