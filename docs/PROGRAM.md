@@ -159,6 +159,19 @@ or `192.168.1.20:19000` for another port; the last one used is remembered) and p
 it is an Autumn Air server, takes the model, and runs as usual: the panel shows a pill "on 192.168.1.20", the agent uses
 the server's context size, and Stop lets the server go (it keeps running for the next PC; closing the program does the same).
 
+**Settings while connected are the server's.** The **Model** tab then lists the server's own models and adapters
+(files on the server PC), its context size, KV cache type, graphics cards (`auto`, `all`, `0,1`), prompt chunk and drafting
+words; the **Server** tab (the Backend tab of a PC that runs its own model) shows what the server is doing, has the
+layer split, and the **Restart server** button. Save keeps changed server settings on the server (in its `config.toml`,
+for the next start); Restart server saves them and restarts the model with them: the run ends, the tab shows
+"Restarting" with the server's progress, and the program connects again by itself once the server is back and the
+Settings are closed. A start that does not work (a context too big for the cards, say) leaves the server up with the
+reason shown, so the settings can be corrected and the server restarted. The Look, Video, Voice and Agent tabs stay this
+PC's own (the screen, the frames, the microphone are here); "Requests kept in memory" moves to the Agent tab while connected.
+Only the PC that is using the server may change its settings or restart it; anyone on the network may look at them
+(`GET /autumn/settings`; `POST /autumn/settings` and `POST /autumn/restart` need the server held by that PC). While the
+model loads, requests are answered with 503 and the reason.
+
 How it is kept to the local network:
 
 - the server listens only on this PC's local addresses (10.x, 172.16-31.x, 192.168.x, link-local, loopback), never on
