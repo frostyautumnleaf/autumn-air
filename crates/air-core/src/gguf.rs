@@ -26,6 +26,11 @@ impl ModelInfo {
     }
     pub fn label(&self) -> String {
         let f = self.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        // a model in several files is named without the part ("-00001-of-00002")
+        let f = match shard_of(&format!("{f}.gguf")) {
+            Some(_) => f.rsplitn(4, '-').nth(3).map(str::to_string).unwrap_or(f),
+            None => f,
+        };
         format!("{}{}", f, if self.mmproj.is_some() { "" } else { "  (no vision file)" })
     }
 }
@@ -223,6 +228,7 @@ mod shard_tests {
         let found = scan(&[d.clone()]);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].usable());
+        assert_eq!(found[0].label(), "M");
         assert_eq!(found[0].bytes, f1.len() as u64 + 500);
         let _ = std::fs::remove_dir_all(&d);
     }

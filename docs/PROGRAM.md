@@ -102,6 +102,23 @@ five minutes the first time; the next start skips it). A copy that is already in
 It then starts Strata like Start does (same settings: context size, KV cache type, GPU), logs the progress and then
 "ready. On another PC, press Connect and type 192.168.1.20". Stop it with Ctrl-C; that also stops Strata.
 
+How the server uses the graphics cards: with `--server` the default is **every card Strata can use** (NVIDIA, compute
+capability 7.5 or newer, 8 GB or more), and with two or more the model is split over them in layers
+(`"layer_split": "auto"`, Strata's pipeline split: [docs/MULTI_GPU.md](https://github.com/frostyautumnleaf/strata-autumn-edition/blob/main/docs/MULTI_GPU.md)),
+so a model that is too big for one card still runs. The log says which cards ("graphics cards for Strata: 0, 1, 2 (the model
+is split over them)"). `--gpus 0,2` names the cards, `--gpus all` forces all, and `[strata] gpu` in `config.toml` takes a number,
+a list (`[0, 2]`), `"all"` or `"auto"` (the default: card 0 in the desktop program, every usable card in server mode). The
+desktop program keeps to card 0 unless told, because that card draws your screen.
+
+Models: a Qwen3.5 / Qwen3.6 family model (dense or MoE) with its `mmproj` file, or **Qwen4-35B-A3B** (`qwen4exp`, files in
+one or two parts). Qwen4 runs on a second engine build that Strata compiles for its shape (`build-q4lite`), and needs a pack
+(a small index, about 0.8 GB, made once beside the model files with Strata's `iq_pack.py`) and an expert profile; the program
+builds the engine as part of the install when the chosen model is a Qwen4, and makes the pack the first time the model starts.
+
+Building a server-only program: `cargo build --release --no-default-features` leaves out the desktop (Wayland overlay,
+screen capture) and the microphone (ALSA, Whisper), so the PC needs none of their system libraries; it only runs with
+`--server`. `--features desktop` adds the overlay without the microphone.
+
 **On the other PC**: the menu has a **Connect to a server** button. Type the address of the server PC (`192.168.1.20`,
 or `192.168.1.20:19000` for another port; the last one used is remembered) and press Connect. The program checks that
 it is an Autumn Air server, takes the model, and runs as usual: the panel shows a pill "on 192.168.1.20", the agent uses
@@ -117,8 +134,11 @@ How it is kept to the local network:
 - the traffic is plain HTTP on the network, with no password: the video of the screen is not encrypted. Use it on a
   network you trust.
 
-The firewall is not touched. If the client says nothing answers, allow the port (TCP 18766) from the local network on the
-server PC, for example `sudo ufw allow from 192.168.0.0/16 to any port 18766 proto tcp` with ufw.
+The firewall is not touched, and the program never opens a port in it. Many Linux PCs have one on (`ufw status`
+shows it), and then the client's Connect says nothing answered even though the server runs: on the server PC, allow the port
+(TCP 18766, or the one of `--port`) from the local network only, for example
+`sudo ufw allow from 192.168.1.0/24 to any port 18766 proto tcp` (use your network's range). The server listens on the PC's
+local addresses only and leaves out Docker and other virtual networks.
 The wire format is small: `GET /autumn/info` (who and what model), `POST /autumn/connect`, `POST /autumn/release`, and
 every other request (`/v1/chat/completions`, `/health`, `/v1/models`) is passed to Strata unchanged.
 

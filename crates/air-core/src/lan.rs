@@ -40,7 +40,8 @@ pub fn lan_addresses() -> Vec<Ipv4Addr> {
         let mut cur = list;
         while !cur.is_null() {
             let ifa = &*cur;
-            if !ifa.ifa_addr.is_null() && (*ifa.ifa_addr).sa_family as i32 == libc::AF_INET && ifa.ifa_flags & libc::IFF_UP as u32 != 0 {
+            let name = std::ffi::CStr::from_ptr(ifa.ifa_name).to_string_lossy().to_string();
+            if !ifa.ifa_addr.is_null() && (*ifa.ifa_addr).sa_family as i32 == libc::AF_INET && ifa.ifa_flags & libc::IFF_UP as u32 != 0 && !is_virtual(&name) {
                 let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
                 let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
                 if is_lan(IpAddr::V4(ip)) {
@@ -54,6 +55,12 @@ pub fn lan_addresses() -> Vec<Ipv4Addr> {
     out.sort();
     out.dedup();
     out
+}
+
+/// The networks of containers and virtual machines on this PC (Docker, libvirt, ...) are not the local network
+/// other PCs are on; the server leaves them alone.
+pub fn is_virtual(interface: &str) -> bool {
+    ["docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "lxc", "lxd", "podman", "cni", "flannel", "cali"].iter().any(|p| interface.starts_with(p))
 }
 
 #[cfg(not(unix))]
@@ -132,6 +139,16 @@ mod tests {
         assert!(parse_server("8.8.8.8:18766").unwrap_err().contains("local network"));
         assert!(parse_server("").is_err());
         assert!(parse_server("   ").is_err());
+    }
+
+    #[test]
+    fn container_networks_are_not_the_lan() {
+        for v in ["docker0", "br-1a2b3c", "veth12ab", "virbr0", "podman1"] {
+            assert!(is_virtual(v), "{v}");
+        }
+        for r in ["lo", "enp5s0", "eth0", "wlan0", "wlp3s0", "eno1"] {
+            assert!(!is_virtual(r), "{r}");
+        }
     }
 
     #[test]

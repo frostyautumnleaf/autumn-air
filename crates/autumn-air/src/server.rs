@@ -293,7 +293,7 @@ pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static Atomic
     if opts.backend.is_none() {
         ensure_strata(&cfg, &paths, signalled)?;
     }
-    let label = model.as_ref().map(|m| m.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()).unwrap_or_default();
+    let label = model.as_ref().map(|m| m.label()).unwrap_or_default();
     log::info!("server: starting {} (context {}, KV {})", if label.is_empty() { "the backend that is already running".into() } else { label.clone() }, cfg.strata.context, cfg.strata.kv);
 
     let cancel = Arc::new(AtomicBool::new(false));
