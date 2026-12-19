@@ -10,14 +10,17 @@ name = "autumn-air"
 path = "src/main.rs"
 
 [features]
-# the microphone and Whisper; leave it out (--no-default-features) for a server that has no desktop and no sound system
-default = ["speech"]
-speech = ["dep:air-speech"]
+# `cargo build --no-default-features` makes a server-only program: no window, no screen capture, no microphone,
+# so the PC needs none of their system libraries (Wayland, PipeWire, ALSA). `desktop` is the overlay, `speech`
+# the microphone and Whisper.
+default = ["desktop", "speech"]
+desktop = ["dep:air-stage", "dep:air-desktop"]
+speech = ["desktop", "dep:air-speech"]
 
 [dependencies]
 air-core = { path = "../air-core" }
-air-stage = { path = "../air-stage" }
-air-desktop = { path = "../air-desktop" }
+air-stage = { path = "../air-stage", optional = true }
+air-desktop = { path = "../air-desktop", optional = true }
 air-speech = { path = "../air-speech", optional = true }
 log = "0.4"
 env_logger = "0.11"

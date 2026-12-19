@@ -10,6 +10,7 @@ use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub enum Launch {
     Progress(String),
     /// `context` and `server` are set when the backend is another PC's (the Connect button)
@@ -89,15 +90,18 @@ pub fn run(cfg: Config, paths: Paths, model: Option<ModelInfo>, external: Option
     send(Launch::Ready { backend: Some(be), base, model: name, context: None, server: None });
 }
 
+#[cfg(feature = "desktop")]
 fn agent(secs: u64) -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(secs))).http_status_as_error(false).build().into()
 }
 
+#[cfg(feature = "desktop")]
 /// Tell a server we are done with it (the Stop button, a closed program); it lets the next PC in.
 pub fn release(server: &str) {
     let _ = agent(3).post(format!("http://{server}/autumn/release")).send_empty();
 }
 
+#[cfg(feature = "desktop")]
 /// Connect to another PC's Autumn Air server: find it, check it speaks our language, take the model.
 /// The program then runs as always, with that server's Strata in place of its own.
 pub fn remote(address: String, cancel: Arc<AtomicBool>, prior: Vec<JoinHandle<()>>, tx: Sender<Launch>) {

@@ -1,8 +1,11 @@
 //! Autumn Air: an AI companion that watches the desktop as live video, listens, and acts with its own cursor.
+#[cfg(feature = "desktop")]
 mod app;
+#[cfg(feature = "desktop")]
 mod desk;
 mod launch;
 mod server;
+#[cfg(feature = "desktop")]
 mod speech;
 
 use air_core::config::Config;
@@ -11,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Default, Clone)]
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub struct Opts {
     /// start the backend at once instead of waiting for the Start button
     pub auto_start: bool,
@@ -129,7 +133,7 @@ fn main() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "desktop"))]
 fn run(opts: Opts, paths: Paths, cfg: Config) -> Result<(), String> {
     let monitor = cfg.monitor.clone();
     let monitor = opts.monitor.clone().unwrap_or(monitor);
@@ -137,7 +141,12 @@ fn run(opts: Opts, paths: Paths, cfg: Config) -> Result<(), String> {
     air_desktop::wayland::host::run(Box::new(front), &monitor)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), feature = "desktop"))]
 fn run(_: Opts, _: Paths, _: Config) -> Result<(), String> {
     Err("this build has the Wayland overlay only; the Windows and macOS overlays are not wired into the program yet".into())
+}
+
+#[cfg(not(feature = "desktop"))]
+fn run(_: Opts, _: Paths, _: Config) -> Result<(), String> {
+    Err("this build is a server only (built without the desktop feature): start it with --server".into())
 }
