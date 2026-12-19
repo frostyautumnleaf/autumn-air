@@ -187,4 +187,37 @@ fn main() {
         for _ in 0..10 { let (p, _) = ui.render(1.0 / 30.0, &UiInput::default(), &info, &cfg, 1.0); pm = Some(p); }
         pm.unwrap().save_png(format!("{out}/ui_settings_{name}.png")).unwrap();
     }
+    // connected to a server: its settings in the Model and Server tabs
+    {
+        use air_core::lan::{ServerCard, ServerChoice, ServerSettings, ServerView};
+        use air_stage::ui::ServerPane;
+        let sd = ServerSettings { model: "/mnt/servers/ai_models/unsloth_ud/Gemma-4-E4B-it/gemma-4-E4B-it-UD-Q8_K_XL.gguf".into(), lora: "/mnt/servers/ai/runs/gemma-e4b/lora/adapter.gguf".into(), context: 32768, kv: "fp16".into(), gpus: "0,1,2".into(), prefill: "auto".into(), draft: 3, layer_split: "auto".into() };
+        let mut view = ServerView {
+            settings: sd.clone(),
+            running: sd.clone(),
+            models: vec![ServerChoice { path: sd.model.clone(), label: "gemma-4-E4B-it-UD-Q8_K_XL".into() }, ServerChoice { path: "/m/q.gguf".into(), label: "Qwen3.5-9B-UD-Q8_K_XL".into() }],
+            loras: vec![ServerChoice { path: sd.lora.clone(), label: "gemma-e4b / adapter".into() }],
+            cards: vec![ServerCard { index: 0, name: "NVIDIA GeForce RTX 3060".into(), mib: 12288 }, ServerCard { index: 1, name: "NVIDIA GeForce RTX 3060".into(), mib: 12288 }],
+            status: "ready".into(),
+            ..Default::default()
+        };
+        for (name, status, detail, changed) in [("ready", "ready", "", false), ("changed", "ready", "", true), ("restarting", "restarting", "loading the model onto the GPU", true), ("failed", "failed", "/m/missing.gguf is not a readable GGUF model on the server.", false)] {
+            view.status = status.into();
+            view.detail = detail.into();
+            view.secs = if status == "restarting" { 17 } else { 0 };
+            ui.choices.server = Some(ServerPane { address: "192.168.1.176:18766".into(), view: Some(view.clone()), error: String::new(), busy: false });
+            ui.screen = Screen::Settings;
+            ui.open_settings(&cfg);
+            for tab in [1usize, 5] {
+                ui.show_tab(tab);
+                let mut pm = None;
+                for _ in 0..4 { let (p, _) = ui.render(1.0 / 30.0, &UiInput::default(), &info, &cfg, 1.0); pm = Some(p); }
+                if changed && tab == 1 {
+                    // the draft differs from what runs: press a KV segment
+                }
+                pm.unwrap().save_png(format!("{out}/ui_server_{name}_tab{tab}.png")).unwrap();
+            }
+        }
+        ui.choices.server = None;
+    }
 }

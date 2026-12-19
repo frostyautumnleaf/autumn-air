@@ -13,8 +13,9 @@ use crate::Opts;
 use crate::launch::{self, Launch};
 use air_core::config::Config;
 use air_core::gguf::{self, ModelInfo};
-use air_core::lan::{self, DEFAULT_PORT, Info, PROTOCOL, is_lan};
+use air_core::lan::{self, DEFAULT_PORT, Info, PROTOCOL, ServerCard, ServerChoice, ServerSettings, ServerView, is_lan};
 use air_core::paths::Paths;
+use air_core::strata::Backend;
 use air_core::strata_setup::{Op, Setup, State};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -28,11 +29,27 @@ const LEASE_IDLE: Duration = Duration::from_secs(600);
 /// the biggest request head (the request line and headers) that is read
 const MAX_HEAD: usize = 64 * 1024;
 
-pub struct Shared {
+/// what the server is running now, and what it is doing
+struct Live {
     info: Info,
     upstream: SocketAddr,
+    /// `ready`, `restarting` or `failed`
+    status: &'static str,
+    detail: String,
+    since: Instant,
+    /// the settings the running model was started with
+    running: ServerSettings,
+}
+
+pub struct Shared {
+    live: Mutex<Live>,
     /// the PC that is using the model, and when it last asked for something
     lease: Mutex<Option<(IpAddr, Instant)>>,
+    /// the saved settings (what the next start uses); a client changes them over the network
+    cfg: Mutex<Config>,
+    paths: Paths,
+    /// a client asked for a restart
+    restart: AtomicBool,
 }
 
 fn plain(ip: IpAddr) -> IpAddr {
@@ -77,8 +94,97 @@ impl Shared {
 
     fn info_for(&self, ip: IpAddr) -> Info {
         let holder = self.holder();
-        Info { busy: holder.is_some(), you: holder == Some(plain(ip)), ..self.info.clone() }
+        Info { busy: holder.is_some(), you: holder == Some(plain(ip)), ..self.live.lock().unwrap().info.clone() }
     }
+
+    /// why a request cannot be served now (the server is loading a model, or the last start failed), if so
+    fn unavailable(&self) -> Option<String> {
+        let l = self.live.lock().unwrap();
+        match l.status {
+            "ready" => None,
+            "restarting" => Some(format!("the server is restarting ({})", if l.detail.is_empty() { "loading the model" } else { &l.detail })),
+            _ => Some(format!("the server's model is not running: {}", l.detail)),
+        }
+    }
+
+    /// the saved settings, what they can be set to, and what the server is doing
+    fn view(&self) -> ServerView {
+        let cfg = self.cfg.lock().unwrap().clone();
+        let l = self.live.lock().unwrap();
+        let mut v = options(&cfg, &self.paths);
+        v.settings = settings_of(&cfg);
+        v.running = l.running.clone();
+        v.status = l.status.to_string();
+        v.detail = l.detail.clone();
+        v.secs = if l.status == "ready" { 0 } else { l.since.elapsed().as_secs() as u32 };
+        v
+    }
+
+    /// Check new settings and save them as the settings of the next start. The running model is not touched.
+    fn change(&self, new: &ServerSettings) -> Result<(), String> {
+        new.check()?;
+        let path = std::path::PathBuf::from(&new.model);
+        let model = gguf::probe(&path).ok_or_else(|| format!("{} is not a readable GGUF model on the server.", new.model))?;
+        if !model.usable() {
+            return Err(format!("{} cannot be used: the agent needs a Qwen3.5, Qwen4 or Gemma 4 model with a vision projector (mmproj file) next to it.", model.label()));
+        }
+        let lora = (!new.lora.is_empty()).then(|| std::path::PathBuf::from(&new.lora));
+        if let Some(l) = &lora {
+            gguf::check_lora(l, &model)?;
+        }
+        let mut cfg = self.cfg.lock().unwrap();
+        cfg.model.path = Some(path);
+        cfg.model.lora = lora;
+        cfg.strata.context = new.context;
+        cfg.strata.kv = new.kv.clone();
+        cfg.strata.gpu = air_core::config::Gpus::parse(&new.gpus)?;
+        cfg.strata.prefill = new.prefill.clone();
+        cfg.strata.draft = new.draft;
+        cfg.strata.layer_split = new.layer_split.trim().to_string();
+        cfg.save(&self.paths)?;
+        log::info!("server: settings changed (model {}, context {}, KV {}, cards {})", model.label(), new.context, new.kv, new.gpus);
+        Ok(())
+    }
+}
+
+fn gpus_text(g: &air_core::config::Gpus) -> String {
+    match g {
+        air_core::config::Gpus::One(n) => n.to_string(),
+        air_core::config::Gpus::Many(v) => v.iter().map(u32::to_string).collect::<Vec<_>>().join(","),
+        air_core::config::Gpus::Word(w) => w.clone(),
+    }
+}
+
+fn settings_of(cfg: &Config) -> ServerSettings {
+    ServerSettings {
+        model: cfg.model.path.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        lora: cfg.model.lora.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        context: cfg.strata.context,
+        kv: cfg.strata.kv.clone(),
+        gpus: gpus_text(&cfg.strata.gpu),
+        prefill: cfg.strata.prefill.clone(),
+        draft: cfg.strata.draft,
+        layer_split: cfg.strata.layer_split.clone(),
+    }
+}
+
+/// the models, adapters and cards of this PC that the settings can name
+fn options(cfg: &Config, paths: &Paths) -> ServerView {
+    let mut dirs = cfg.model.dirs.clone();
+    dirs.push(paths.models());
+    if let Some(d) = cfg.model.path.as_ref().and_then(|p| p.parent()) {
+        dirs.push(d.to_path_buf());
+    }
+    let models = gguf::scan(&dirs).into_iter().filter(|m| m.usable()).map(|m| ServerChoice { path: m.path.to_string_lossy().to_string(), label: m.label() }).collect();
+    let mut ldirs = cfg.model.lora_dirs.clone();
+    ldirs.push(paths.loras());
+    ldirs.extend(dirs.iter().cloned());
+    if let Some(d) = cfg.model.lora.as_ref().and_then(|p| p.parent()) {
+        ldirs.push(d.to_path_buf());
+    }
+    let loras = gguf::scan_loras(&ldirs).into_iter().map(|m| ServerChoice { path: m.path.to_string_lossy().to_string(), label: gguf::lora_label(&m.path) }).collect();
+    let cards = air_core::strata::cards().into_iter().map(|c| ServerCard { index: c.index, name: c.name, mib: c.mib }).collect();
+    ServerView { models, loras, cards, ..Default::default() }
 }
 
 // ---- a little HTTP -------------------------------------------------------------------------------
@@ -133,6 +239,26 @@ fn reply(s: &mut TcpStream, code: u16, reason: &str, json: &serde_json::Value) {
     let _ = s.flush();
 }
 
+/// the body of a small request (settings): what came with the head, and the rest up to Content-Length
+fn read_body(c: &mut TcpStream, head: &Head, mut body: Vec<u8>) -> Result<Vec<u8>, String> {
+    let want: usize = head.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse().ok()).ok_or("the request has no Content-Length")?;
+    if want > MAX_HEAD {
+        return Err("the request is too big".into());
+    }
+    let _ = c.set_read_timeout(Some(Duration::from_secs(15)));
+    let mut chunk = [0u8; 4096];
+    while body.len() < want {
+        let n = c.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("the request ended early".into());
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    let _ = c.set_read_timeout(None);
+    body.truncate(want);
+    Ok(body)
+}
+
 fn serve(mut c: TcpStream, peer: SocketAddr, sh: Arc<Shared>) {
     if !is_lan(peer.ip()) {
         log::warn!("refused {peer}: not a local network address");
@@ -151,7 +277,9 @@ fn serve(mut c: TcpStream, peer: SocketAddr, sh: Arc<Shared>) {
     match (method, path.split('?').next().unwrap_or("")) {
         ("GET", "/autumn/info") => reply(&mut c, 200, "OK", &serde_json::to_value(sh.info_for(ip)).unwrap()),
         ("POST", "/autumn/connect") => {
-            if sh.touch(ip) {
+            if let Some(why) = sh.unavailable() {
+                reply(&mut c, 503, "Unavailable", &serde_json::json!({"error": {"message": why}}));
+            } else if sh.touch(ip) {
                 reply(&mut c, 200, "OK", &serde_json::to_value(sh.info_for(ip)).unwrap());
             } else {
                 reply(&mut c, 423, "Locked", &serde_json::json!({"error": {"message": "another PC is using this server now"}}));
@@ -161,6 +289,35 @@ fn serve(mut c: TcpStream, peer: SocketAddr, sh: Arc<Shared>) {
             sh.release(ip);
             reply(&mut c, 200, "OK", &serde_json::json!({}));
         }
+        // the server's own settings: anyone on the network may look, only the PC that uses the server may change them
+        ("GET", "/autumn/settings") => reply(&mut c, 200, "OK", &serde_json::to_value(sh.view()).unwrap()),
+        ("POST", "/autumn/settings") => {
+            if !sh.touch(ip) {
+                return reply(&mut c, 423, "Locked", &serde_json::json!({"error": {"message": "another PC is using this server now"}}));
+            }
+            let body = match read_body(&mut c, &head, rest) {
+                Ok(b) => b,
+                Err(e) => return reply(&mut c, 400, "Bad Request", &serde_json::json!({"error": {"message": e}})),
+            };
+            match serde_json::from_slice::<ServerSettings>(&body).map_err(|e| format!("the settings are not understood: {e}")).and_then(|n| sh.change(&n)) {
+                Ok(()) => reply(&mut c, 200, "OK", &serde_json::to_value(sh.view()).unwrap()),
+                Err(e) => reply(&mut c, 422, "Unprocessable", &serde_json::json!({"error": {"message": e}})),
+            }
+        }
+        ("POST", "/autumn/restart") => {
+            if !sh.touch(ip) {
+                return reply(&mut c, 423, "Locked", &serde_json::json!({"error": {"message": "another PC is using this server now"}}));
+            }
+            log::info!("server: {ip} asked for a restart");
+            {
+                let mut l = sh.live.lock().unwrap();
+                l.status = "restarting";
+                l.detail = "stopping the model".into();
+                l.since = Instant::now();
+            }
+            sh.restart.store(true, Ordering::Relaxed);
+            reply(&mut c, 200, "OK", &serde_json::to_value(sh.view()).unwrap());
+        }
         (_, p) if p.starts_with("/autumn/") => reply(&mut c, 404, "Not Found", &serde_json::json!({"error": {"message": "unknown request"}})),
         _ => forward(c, head, rest, ip, &sh),
     }
@@ -169,10 +326,14 @@ fn serve(mut c: TcpStream, peer: SocketAddr, sh: Arc<Shared>) {
 /// Pass a request on to Strata and its answer back, whatever it is (a chat request with video
 /// frames is a few megabytes; the answer may be streamed).
 fn forward(mut c: TcpStream, head: Head, rest: Vec<u8>, ip: IpAddr, sh: &Shared) {
+    if let Some(why) = sh.unavailable() {
+        return reply(&mut c, 503, "Unavailable", &serde_json::json!({"error": {"message": why, "type": "restarting"}}));
+    }
     if !sh.touch(ip) {
         return reply(&mut c, 423, "Locked", &serde_json::json!({"error": {"message": "another PC is using this server now", "type": "busy"}}));
     }
-    let mut up = match TcpStream::connect_timeout(&sh.upstream, Duration::from_secs(5)) {
+    let upstream = sh.live.lock().unwrap().upstream;
+    let mut up = match TcpStream::connect_timeout(&upstream, Duration::from_secs(5)) {
         Ok(u) => u,
         Err(e) => return reply(&mut c, 502, "Bad Gateway", &serde_json::json!({"error": {"message": format!("the backend does not answer: {e}")}})),
     };
@@ -276,6 +437,72 @@ fn ensure_strata(cfg: &Config, paths: &Paths, signalled: &AtomicBool) -> Result<
     }
 }
 
+/// a model started, or why not
+struct Started {
+    backend: Option<Backend>,
+    base: String,
+    name: String,
+    label: String,
+}
+
+/// Start the model the settings name, and wait until it answers. `Ok(None)`: the server was stopped meanwhile.
+/// `progress` hears what is going on (the install, the loading).
+fn start_backend(cfg: &mut Config, paths: &Paths, external: Option<&str>, signalled: &AtomicBool, progress: &dyn Fn(&str)) -> Result<Option<Started>, String> {
+    let model = if external.is_some() { None } else { Some(choose_model(cfg, paths)?) };
+    if let Some(m) = &model {
+        cfg.model.path = Some(m.path.clone());
+        cfg.strata.qwen4 = m.arch == air_core::gguf::QWEN4;
+        cfg.strata.gemma = m.arch == air_core::gguf::GEMMA4;
+        cfg.video.gemma = cfg.strata.gemma;
+        if let Some(l) = &cfg.model.lora {
+            gguf::check_lora(l, m)?;
+        }
+        cfg.strata.lora = cfg.model.lora.clone();
+    }
+    if external.is_none() {
+        ensure_strata(cfg, paths, signalled)?;
+    }
+    let label = model.as_ref().map(|m| m.label()).unwrap_or_default();
+    log::info!("server: starting {} (context {}, KV {})", if label.is_empty() { "the backend that is already running".into() } else { label.clone() }, cfg.strata.context, cfg.strata.kv);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = channel();
+    let (c2, cfg2, paths2, ext) = (cancel.clone(), cfg.clone(), paths.clone(), external.map(str::to_string));
+    let launcher = std::thread::Builder::new().name("launcher".into()).spawn(move || launch::run(cfg2, paths2, model, ext, c2, vec![], tx)).map_err(|e| e.to_string())?;
+    let mut last = String::new();
+    loop {
+        if signalled.load(Ordering::Relaxed) {
+            cancel.store(true, Ordering::Relaxed);
+            let _ = launcher.join();
+            return Ok(None);
+        }
+        match rx.recv_timeout(Duration::from_millis(300)) {
+            Ok(Launch::Progress(t)) => {
+                if t != last {
+                    log::info!("server: {t}");
+                    progress(&t);
+                    last = t;
+                }
+            }
+            Ok(Launch::Ready { backend, base, model, .. }) => {
+                let _ = launcher.join();
+                let label = if label.is_empty() { model.clone() } else { label };
+                return Ok(Some(Started { backend, base, name: model, label }));
+            }
+            Ok(Launch::Failed(e)) => {
+                let _ = launcher.join();
+                return Err(e);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err("the launcher stopped without an answer".into()),
+        }
+    }
+}
+
+fn info_of(cfg: &Config, name: &str, label: &str) -> Info {
+    Info { program: "autumn-air".into(), protocol: PROTOCOL, version: env!("CARGO_PKG_VERSION").into(), model: name.to_string(), label: label.to_string(), context: cfg.strata.context, kv: cfg.strata.kv.clone(), busy: false, you: false }
+}
+
 pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static AtomicBool) -> Result<(), String> {
     if let Some(m) = &opts.model {
         cfg.model.path = Some(m.clone());
@@ -289,57 +516,17 @@ pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static Atomic
         cfg.strata.gpu = g.clone();
     }
     let port = opts.port.unwrap_or(DEFAULT_PORT);
-    let model = if opts.backend.is_some() { None } else { Some(choose_model(&cfg, &paths)?) };
-    if let Some(m) = &model {
-        cfg.strata.qwen4 = m.arch == air_core::gguf::QWEN4;
-        cfg.strata.gemma = m.arch == air_core::gguf::GEMMA4;
-        cfg.video.gemma = cfg.strata.gemma;
-        if let Some(l) = &cfg.model.lora {
-            gguf::check_lora(l, m)?;
-        }
-        cfg.strata.lora = cfg.model.lora.clone();
-    }
-    if opts.backend.is_none() {
-        ensure_strata(&cfg, &paths, signalled)?;
-    }
-    let label = model.as_ref().map(|m| m.label()).unwrap_or_default();
-    log::info!("server: starting {} (context {}, KV {})", if label.is_empty() { "the backend that is already running".into() } else { label.clone() }, cfg.strata.context, cfg.strata.kv);
-
-    let cancel = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = channel();
-    let (c2, cfg2, paths2, ext) = (cancel.clone(), cfg.clone(), paths.clone(), opts.backend.clone());
-    let launcher = std::thread::Builder::new().name("launcher".into()).spawn(move || launch::run(cfg2, paths2, model, ext, c2, vec![], tx)).map_err(|e| e.to_string())?;
-    let (mut backend, base, name) = {
-        let mut last = String::new();
-        loop {
-            if signalled.load(Ordering::Relaxed) {
-                cancel.store(true, Ordering::Relaxed);
-                let _ = launcher.join();
-                return Ok(());
-            }
-            match rx.recv_timeout(Duration::from_millis(300)) {
-                Ok(Launch::Progress(t)) => {
-                    if t != last {
-                        log::info!("server: {t}");
-                        last = t;
-                    }
-                }
-                Ok(Launch::Ready { backend, base, model, .. }) => {
-                    let _ = launcher.join();
-                    break (backend, base, model);
-                }
-                Ok(Launch::Failed(e)) => return Err(e),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Err("the launcher stopped without an answer".into()),
-            }
-        }
-    };
-
-    let label = if label.is_empty() { name.clone() } else { label };
+    let mut run_cfg = cfg.clone();
+    let Some(first) = start_backend(&mut run_cfg, &paths, opts.backend.as_deref(), signalled, &|_| {})? else { return Ok(()) };
+    // what the model was chosen as (the first usable one when the settings named none) is what the settings say from now on
+    cfg.model.path = run_cfg.model.path.clone();
+    let mut backend = first.backend;
     let sh = Arc::new(Shared {
-        info: Info { program: "autumn-air".into(), protocol: PROTOCOL, version: env!("CARGO_PKG_VERSION").into(), model: name, label, context: cfg.strata.context, kv: cfg.strata.kv.clone(), busy: false, you: false },
-        upstream: host_port(&base)?,
+        live: Mutex::new(Live { info: info_of(&run_cfg, &first.name, &first.label), upstream: host_port(&first.base)?, status: "ready", detail: String::new(), since: Instant::now(), running: settings_of(&cfg) }),
         lease: Mutex::new(None),
+        cfg: Mutex::new(cfg),
+        paths: paths.clone(),
+        restart: AtomicBool::new(false),
     });
     let mut shown: Vec<Ipv4Addr> = vec![];
     for ip in lan::lan_addresses() {
@@ -358,16 +545,63 @@ pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static Atomic
     for ip in &shown {
         log::info!("server: ready. On another PC, press Connect and type {ip}{}", if port == DEFAULT_PORT { String::new() } else { format!(":{port}") });
     }
-    log::info!("server: model {} with {} tokens of context. Only local network addresses are answered; one PC at a time. Stop with Ctrl-C.", sh.info.label, sh.info.context);
+    {
+        let l = sh.live.lock().unwrap();
+        log::info!("server: model {} with {} tokens of context. Only local network addresses are answered; one PC at a time. Stop with Ctrl-C.", l.info.label, l.info.context);
+    }
 
     let mut last_check = Instant::now();
     while !signalled.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(250));
+        if sh.restart.swap(false, Ordering::Relaxed) {
+            // the saved settings take over: stop the model, start it again with them
+            drop(backend.take());
+            let mut next = sh.cfg.lock().unwrap().clone();
+            next.strata.headless = true;
+            let shp = sh.clone();
+            let progress = move |t: &str| {
+                shp.live.lock().unwrap().detail = t.to_string();
+            };
+            match start_backend(&mut next, &paths, opts.backend.as_deref(), signalled, &progress) {
+                Ok(Some(st)) => {
+                    let mut l = sh.live.lock().unwrap();
+                    match host_port(&st.base) {
+                        Ok(up) => {
+                            l.info = info_of(&next, &st.name, &st.label);
+                            l.upstream = up;
+                            l.status = "ready";
+                            l.detail = String::new();
+                            l.running = settings_of(&next);
+                            backend = st.backend;
+                            log::info!("server: restarted with {} ({} tokens of context)", l.info.label, l.info.context);
+                        }
+                        Err(e) => {
+                            l.status = "failed";
+                            l.detail = e;
+                        }
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    log::error!("server: the restart failed: {e}");
+                    let mut l = sh.live.lock().unwrap();
+                    l.status = "failed";
+                    l.detail = e;
+                }
+            }
+            last_check = Instant::now();
+            continue;
+        }
         if last_check.elapsed() > Duration::from_secs(5) {
             last_check = Instant::now();
             if let Some(b) = backend.as_mut() {
                 if let Err(e) = b.poll() {
-                    return Err(e);
+                    // the model died: the server stays up, so a client can change the settings and restart it
+                    log::error!("server: {e}");
+                    let mut l = sh.live.lock().unwrap();
+                    l.status = "failed";
+                    l.detail = e;
+                    backend = None;
                 }
             }
         }
@@ -393,9 +627,44 @@ mod tests {
         assert!(out.ends_with("Connection: close\r\n\r\n"));
     }
 
+    fn test_shared() -> Shared {
+        let info = Info { program: "autumn-air".into(), protocol: 1, version: "x".into(), model: "m".into(), label: "m".into(), context: 1, kv: "fp8".into(), busy: false, you: false };
+        let paths = Paths { root: std::env::temp_dir().join("autumn-air-server-test") };
+        Shared {
+            live: Mutex::new(Live { info, upstream: "127.0.0.1:1".parse().unwrap(), status: "ready", detail: String::new(), since: Instant::now(), running: ServerSettings::default() }),
+            lease: Mutex::new(None),
+            cfg: Mutex::new(Config::default()),
+            paths,
+            restart: AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn a_restarting_server_refuses_requests_and_says_why() {
+        let sh = test_shared();
+        assert!(sh.unavailable().is_none());
+        {
+            let mut l = sh.live.lock().unwrap();
+            l.status = "restarting";
+            l.detail = "loading the model".into();
+        }
+        assert!(sh.unavailable().unwrap().contains("restarting (loading the model)"));
+        sh.live.lock().unwrap().status = "failed";
+        sh.live.lock().unwrap().detail = "no such model".into();
+        assert!(sh.unavailable().unwrap().contains("no such model"));
+    }
+
+    #[test]
+    fn new_settings_are_refused_when_the_model_is_not_there() {
+        let sh = test_shared();
+        let new = ServerSettings { model: "/nonexistent/model.gguf".into(), context: 32768, kv: "fp8".into(), gpus: "0".into(), prefill: "auto".into(), draft: 0, layer_split: "auto".into(), ..Default::default() };
+        assert!(sh.change(&new).unwrap_err().contains("not a readable GGUF"));
+        assert!(sh.change(&ServerSettings { kv: "fp32".into(), ..new }).is_err());
+    }
+
     #[test]
     fn one_pc_at_a_time() {
-        let sh = Shared { info: Info { program: "autumn-air".into(), protocol: 1, version: "x".into(), model: "m".into(), label: "m".into(), context: 1, kv: "fp8".into(), busy: false, you: false }, upstream: "127.0.0.1:1".parse().unwrap(), lease: Mutex::new(None) };
+        let sh = test_shared();
         let (a, b): (IpAddr, IpAddr) = ("192.168.1.5".parse().unwrap(), "192.168.1.6".parse().unwrap());
         assert!(sh.touch(a));
         assert!(sh.touch(a));

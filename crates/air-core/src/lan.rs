@@ -115,6 +115,84 @@ pub struct Info {
     pub you: bool,
 }
 
+/// The settings of a server that a client may change (`GET` and `POST /autumn/settings`). They are the server's own: its model,
+/// its adapter, how much it keeps in mind and which cards it uses. The client's screen, video and voice settings stay on the client.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ServerSettings {
+    /// the GGUF the server runs (a path on the server PC)
+    pub model: String,
+    /// the LoRA adapter loaded with it; empty = none
+    pub lora: String,
+    pub context: u32,
+    /// KV cache type: fp8, fp16, fp4
+    pub kv: String,
+    /// the cards: `auto`, `all`, `1` or `0,1,2`
+    pub gpus: String,
+    /// prompt tokens read at a time: `auto` or a number
+    pub prefill: String,
+    /// Qwen4: words guessed ahead (Gemma 4 uses its own drafter when one is next to the model)
+    pub draft: u32,
+    /// how the model is cut over several cards: `auto` or `17,34`
+    pub layer_split: String,
+}
+
+/// something the server can be told to use: a model or an adapter on its disk
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct ServerChoice {
+    pub path: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct ServerCard {
+    pub index: u32,
+    pub name: String,
+    pub mib: u32,
+}
+
+/// the answer of `GET /autumn/settings`: the saved settings, what they can be set to, and what the server is doing
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ServerView {
+    /// the saved settings (they apply when the server restarts)
+    pub settings: ServerSettings,
+    /// the settings the running model was started with
+    pub running: ServerSettings,
+    pub models: Vec<ServerChoice>,
+    pub loras: Vec<ServerChoice>,
+    pub cards: Vec<ServerCard>,
+    /// `ready`, `restarting` (loading the model) or `failed` (the last start did not work: `detail` says why)
+    pub status: String,
+    pub detail: String,
+    /// seconds since the restart began
+    pub secs: u32,
+}
+
+impl ServerSettings {
+    /// the words `--gpus` takes, checked
+    pub fn check(&self) -> Result<(), String> {
+        crate::config::Gpus::parse(&self.gpus)?;
+        if !["fp4", "fp8", "fp16"].contains(&self.kv.as_str()) {
+            return Err(format!("KV cache type \"{}\": use fp4, fp8 or fp16", self.kv));
+        }
+        if !(2048..=1_048_576).contains(&self.context) {
+            return Err(format!("context size {}: use 2048 to 1048576 tokens", self.context));
+        }
+        if self.prefill != "auto" && self.prefill.parse::<u32>().map(|n| !(64..=65536).contains(&n)).unwrap_or(true) {
+            return Err(format!("prompt chunk \"{}\": use auto or a number from 64 to 65536", self.prefill));
+        }
+        if self.draft > 16 {
+            return Err("draft words: use 0 to 16".into());
+        }
+        let split = self.layer_split.trim();
+        if split != "auto" && (split.is_empty() || !split.split(',').all(|n| n.trim().parse::<u32>().is_ok())) {
+            return Err(format!("layer split \"{split}\": use auto or the first layer of each later card, like 17,34"));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +205,18 @@ mod tests {
         for no in ["8.8.8.8", "172.32.0.1", "100.64.0.1", "1.1.1.1", "2001:4860:4860::8888", "::ffff:8.8.8.8"] {
             assert!(!is_lan(no.parse().unwrap()), "{no}");
         }
+    }
+
+    #[test]
+    fn server_settings_are_checked() {
+        let ok = ServerSettings { model: "m.gguf".into(), context: 32768, kv: "fp16".into(), gpus: "0,1".into(), prefill: "2048".into(), draft: 3, layer_split: "17,34".into(), ..Default::default() };
+        assert!(ok.check().is_ok());
+        assert!(ServerSettings { kv: "fp32".into(), ..ok.clone() }.check().is_err());
+        assert!(ServerSettings { gpus: "x".into(), ..ok.clone() }.check().is_err());
+        assert!(ServerSettings { context: 10, ..ok.clone() }.check().is_err());
+        assert!(ServerSettings { prefill: "huge".into(), ..ok.clone() }.check().is_err());
+        assert!(ServerSettings { layer_split: "a".into(), ..ok.clone() }.check().is_err());
+        assert!(ServerSettings { prefill: "auto".into(), layer_split: "auto".into(), ..ok }.check().is_ok());
     }
 
     #[test]

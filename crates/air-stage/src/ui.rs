@@ -10,6 +10,7 @@ use crate::render::rrect_path;
 use air_core::agent::AgentState;
 use air_core::config::Config;
 use air_core::gguf::{self, ModelInfo};
+use air_core::lan::{ServerSettings, ServerView};
 use air_core::strata_setup::{Op as SetupOp, Snapshot as SetupSnapshot, State as SetupState};
 use resvg::tiny_skia::{self as sk, Color, FillRule, Paint, Pixmap, PixmapPaint, Transform};
 use std::cell::RefCell;
@@ -65,6 +66,10 @@ pub enum UiEvent {
     Strata(SetupOp),
     /// use the model of the server PC at this address
     Connect(String),
+    /// connected: save these settings on the server (they apply when it restarts)
+    ServerSave(ServerSettings),
+    /// connected: save these settings on the server and restart it
+    ServerRestart(ServerSettings),
 }
 
 #[derive(Default, Clone)]
@@ -95,6 +100,20 @@ pub struct Choices {
     pub mics: Vec<String>,
     /// strata-autumn-edition: installed or not, new changes, and the progress of an install
     pub strata: SetupSnapshot,
+    /// connected to a server: its settings replace this PC's model and backend settings
+    pub server: Option<ServerPane>,
+}
+
+/// the settings of the server PC this program is connected to
+#[derive(Default, Clone)]
+pub struct ServerPane {
+    pub address: String,
+    /// what the server last said (None until it answers)
+    pub view: Option<ServerView>,
+    /// why the last request failed
+    pub error: String,
+    /// a request is on its way
+    pub busy: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -145,6 +164,8 @@ enum Field {
     ModelDir,
     LoraDir,
     StrataRoot,
+    ServerGpus,
+    ServerSplit,
 }
 
 struct Edit {
@@ -225,6 +246,8 @@ pub struct Ui {
     pub screen: Screen,
     before_settings: Screen,
     pub draft: Config,
+    /// the server's settings being edited (while connected to one)
+    sdraft: Option<ServerSettings>,
     pub choices: Choices,
     edit: Option<Edit>,
     chat: Line,
@@ -544,6 +567,7 @@ impl Ui {
             screen: Screen::Menu,
             before_settings: Screen::Menu,
             draft: cfg.clone(),
+            sdraft: None,
             choices: Choices::default(),
             edit: None,
             chat: Line::default(),
@@ -611,11 +635,19 @@ impl Ui {
         matches!(self.screen, Screen::Panel | Screen::Settings | Screen::Connect(_))
     }
 
+    /// the run the settings were opened from has ended: closing them goes to the menu
+    pub fn run_ended(&mut self) {
+        if matches!(self.before_settings, Screen::Running | Screen::Panel | Screen::Loading) {
+            self.before_settings = Screen::Menu;
+        }
+    }
+
     pub fn open_settings(&mut self, cfg: &Config) {
         if self.screen != Screen::Settings {
             self.before_settings = self.screen.clone();
         }
         self.draft = cfg.clone();
+        self.sdraft = None;
         self.edit = None;
         self.open = None;
         self.picked = None;
@@ -1045,13 +1077,149 @@ impl Ui {
         done
     }
 
+    /// the Model tab while connected: the server's model, adapter, context and cards
+    #[allow(clippy::too_many_arguments)]
+    fn draw_server_model(&mut self, p: &mut P, cx: &Cx, input: &UiInput, x0: f32, right: f32, y0: f32, h: f32, pop: &mut Option<Pop>) {
+        let view: ServerView = self.choices.server.as_ref().and_then(|pn| pn.view.clone()).unwrap_or_default();
+        let Some(mut sd) = self.sdraft.take() else {
+            let msg = self.choices.server.as_ref().map(|pn| if pn.error.is_empty() { "asking the server for its settings...".to_string() } else { pn.error.clone() }).unwrap_or_default();
+            p.text(x0, y0 + 24.0, &msg, 14.0, if self.choices.server.as_ref().is_some_and(|pn| !pn.error.is_empty()) { WARN } else { DIM }, 1);
+            return;
+        };
+        setrow(p, x0, right, y0, "AI model", "Models on the server PC.", DIM);
+        let names: Vec<String> = view.models.iter().map(|m| m.label.clone()).collect();
+        let cur = view.models.iter().position(|m| m.path == sd.model);
+        let shown = if cur.is_none() { sd.model.rsplit('/').next().unwrap_or("").to_string() } else { String::new() };
+        if let Some(i) = self.select(p, cx, control(right, y0, 330.0, 42.0), 3, &names, cur, &shown, pop, h) {
+            sd.model = view.models[i].path.clone();
+        }
+        let y = y0 + ROW_H;
+        setrow(p, x0, right, y, "LoRA", "Adapters on the server PC.", DIM);
+        let mut names: Vec<String> = vec!["none".to_string()];
+        names.extend(view.loras.iter().map(|m| m.label.clone()));
+        let (cur, shown) = if sd.lora.is_empty() {
+            (Some(0), "none".to_string())
+        } else {
+            match view.loras.iter().position(|m| m.path == sd.lora) {
+                Some(i) => (Some(i + 1), String::new()),
+                None => (None, format!("missing: {}", sd.lora.rsplit('/').next().unwrap_or(""))),
+            }
+        };
+        if let Some(i) = self.select(p, cx, control(right, y, 330.0, 42.0), 9, &names, cur, &shown, pop, h) {
+            sd.lora = if i == 0 { String::new() } else { view.loras[i - 1].path.clone() };
+        }
+        let y = y0 + 2.0 * ROW_H;
+        setrow(p, x0, right, y, "Context size", "How much Autumn can keep in mind.", DIM);
+        let sizes = [16384u32, 24576, 32768, 49152, 65536, 98304, 131072];
+        let names: Vec<String> = sizes.iter().map(|s| format!("{s} tokens")).collect();
+        let cur = sizes.iter().position(|s| *s == sd.context);
+        if let Some(i) = self.select(p, cx, control(right, y, 260.0, 42.0), 6, &names, cur, &format!("{} tokens", sd.context), pop, h) {
+            sd.context = sizes[i];
+        }
+        let y = y0 + 3.0 * ROW_H;
+        setrow(p, x0, right, y, "KV cache type", "fp8 is the safe choice; fp4 saves memory.", DIM);
+        let kv: Vec<String> = ["fp4", "fp8", "fp16"].iter().map(|s| s.to_string()).collect();
+        let cur = kv.iter().position(|k| *k == sd.kv);
+        if let Some(i) = seg(p, cx, right, y + ROW_H / 2.0 - 1.0, &kv, cur) {
+            sd.kv = kv[i].clone();
+        }
+        let y = y0 + 4.0 * ROW_H;
+        setrow(p, x0, right, y, "Graphics cards", &if view.cards.is_empty() { "auto, all, or numbers like 0,1.".to_string() } else { format!("auto, all, or numbers like 0,1 ({} on the server)", view.cards.len()) }, DIM);
+        if let Some(v) = self.text_field(p, cx, input, control(right, y, 200.0, 42.0), Field::ServerGpus, sd.gpus.clone()) {
+            if air_core::config::Gpus::parse(&v).is_ok() {
+                sd.gpus = v;
+            }
+        }
+        let y = y0 + 5.0 * ROW_H;
+        setrow(p, x0, right, y, "Prompt chunk", "Prompt tokens read at a time; bigger is faster.", DIM);
+        let chunks = ["auto", "256", "1024", "2048", "4096", "8192"];
+        let names: Vec<String> = chunks.iter().map(|s| s.to_string()).collect();
+        let cur = chunks.iter().position(|c| *c == sd.prefill);
+        if let Some(i) = self.select(p, cx, control(right, y, 200.0, 42.0), 22, &names, cur, &sd.prefill.clone(), pop, h) {
+            sd.prefill = chunks[i].to_string();
+        }
+        let y = y0 + 6.0 * ROW_H;
+        setrow(p, x0, right, y, "Words guessed ahead", "Qwen4 drafting; Gemma 4 uses its drafter file.", DIM);
+        let ds: Vec<String> = (0..=4).map(|d| d.to_string()).collect();
+        let cur = ds.iter().position(|d| d.parse::<u32>().ok() == Some(sd.draft));
+        if let Some(i) = seg(p, cx, right, y + ROW_H / 2.0 - 1.0, &ds, cur) {
+            sd.draft = i as u32;
+        }
+        self.sdraft = Some(sd);
+    }
+
+    /// the Backend tab while connected: what the server is doing, and the restart
+    #[allow(clippy::too_many_arguments)]
+    fn draw_server_pane(&mut self, p: &mut P, cx: &Cx, input: &UiInput, x0: f32, right: f32, y0: f32, h: f32, pop: &mut Option<Pop>, ev: &mut Vec<UiEvent>) {
+        let _ = (h, &pop);
+        let pane = self.choices.server.clone().unwrap_or_default();
+        let view = pane.view.clone().unwrap_or_default();
+        let (status, tint) = match (view.status.as_str(), pane.view.is_some()) {
+            (_, false) => (if pane.error.is_empty() { "Asking the server...".to_string() } else { pane.error.clone() }, if pane.error.is_empty() { DIM } else { WARN }),
+            ("ready", _) => (format!("Running {}", view.running.model.rsplit('/').next().unwrap_or("")), GREEN),
+            ("restarting", _) => (format!("Restarting, {} s", view.secs), AMBER),
+            _ => ("The model is not running".to_string(), WARN),
+        };
+        let status = p.clip(&status, 14.0, false, right - x0 - 230.0);
+        setrow(p, x0, right, y0, "Server", &status, tint);
+        let busy = view.status == "restarting" || pane.busy;
+        let label = if busy { "Restarting..." } else { "Restart server" };
+        if button(p, cx, control(right, y0, 200.0, 42.0), label, None, if busy { Look::Plain } else { Look::Primary }) && !busy {
+            if let Some(sd) = self.sdraft.clone() {
+                ev.push(UiEvent::ServerRestart(sd));
+            }
+        }
+        // below: what it is doing, and whether it runs what is saved
+        let top = y0 + ROW_H + 14.0;
+        let mut lines: Vec<(String, [u8; 4])> = vec![];
+        match view.status.as_str() {
+            "restarting" if !view.detail.is_empty() => lines.push((view.detail.clone(), DIM)),
+            "failed" => lines.push((view.detail.clone(), WARN)),
+            _ => {}
+        }
+        if let (Some(sd), true) = (&self.sdraft, pane.view.is_some()) {
+            if *sd != view.running {
+                lines.push(("These settings are not what the server runs: restart it to apply them.".to_string(), GOLD));
+            }
+        }
+        if !pane.error.is_empty() && pane.view.is_some() {
+            lines.push((pane.error.clone(), WARN));
+        }
+        let mut y = top + 12.0;
+        for (t, col) in &lines {
+            for l in self.fonts.wrap(t, 13.0, false, right - x0).iter().take(3) {
+                p.text(x0, y, &l.1, 13.0, *col, 1);
+                y += 17.0;
+            }
+        }
+        let y = y0 + ROW_H + 14.0 + 70.0;
+        setrow(p, x0, right, y, "Layer split", "auto, or the first layer of each later card: 17,34.", DIM);
+        if let Some(mut sd) = self.sdraft.take() {
+            if let Some(v) = self.text_field(p, cx, input, control(right, y, 200.0, 42.0), Field::ServerSplit, sd.layer_split.clone()) {
+                if !v.is_empty() {
+                    sd.layer_split = v;
+                }
+            }
+            self.sdraft = Some(sd);
+        }
+        // the cards the server has
+        let mut yy = y + ROW_H + 26.0;
+        if !view.cards.is_empty() {
+            p.text(x0, yy, "Graphics cards on the server", 13.5, CREAM, 2);
+            for c in &view.cards {
+                yy += 21.0;
+                p.text(x0, yy, &format!("{}   {}   {:.0} GB", c.index, c.name, c.mib as f32 / 1024.0), 13.0, DIM, 1);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_settings(&mut self, p: &mut P, cx: &Cx, input: &UiInput, w: f32, h: f32, cfg: &Config, ev: &mut Vec<UiEvent>) {
         p.card(R::new(0.0, 0.0, w, h), 28.0, BG_TOP, BG_BOT, Some((EDGE, 1.5)));
         let side = 230.0;
         p.rrect(R::new(side, 20.0, 1.0, h - 40.0), 0.0, LINE_STRONG, None);
         let st = self.choices.strata.clone();
-        let backend_flag = matches!(st.state, SetupState::UpdateAvailable(_) | SetupState::NotInstalled | SetupState::NotBuilt | SetupState::Failed(_) | SetupState::Working(_));
+        let backend_flag = self.choices.server.is_none() && matches!(st.state, SetupState::UpdateAvailable(_) | SetupState::NotInstalled | SetupState::NotBuilt | SetupState::Failed(_) | SetupState::Working(_));
 
         // the sidebar: the tabs
         p.title(26.0, 46.0, "Settings", 24.0, AMBER);
@@ -1064,6 +1232,7 @@ impl Ui {
                 p.rrect(r, 12.0, TINT, None);
             }
             p.icon(ic, r.x + 12.0, r.y + 11.0, 19.0, if on { DARK } else { DIM }, 2.1);
+            let name = if i == TAB_BACKEND && self.choices.server.is_some() { &"Server" } else { name };
             p.text(r.x + 43.0, r.y + 26.0, name, 15.0, if on { DARK } else { CREAM }, if on { 2 } else { 1 });
             if i == TAB_BACKEND && backend_flag {
                 p.circle(r.x + r.w - 16.0, r.y + 20.5, 4.0, if matches!(st.state, SetupState::Working(_)) { AMBER } else { GOLD }, None);
@@ -1075,11 +1244,11 @@ impl Ui {
             }
         }
         // the sidebar's card: a new version of the backend, or the install that is running
-        let card = match &st.state {
+        let card = if self.choices.server.is_some() { None } else { match &st.state {
             SetupState::UpdateAvailable(n) => Some((format!("{n} new change{} {} ready", if *n == 1 { "" } else { "s" }, if *n == 1 { "is" } else { "are" }), 131.0)),
             SetupState::Working(_) => Some((st.step.clone(), 101.0)),
             _ => None,
-        };
+        } };
         if let Some((text, ch)) = card {
             let r = R::new(14.0, h - 22.0 - ch, side - 28.0, ch);
             p.rrect(r, 16.0, TINT2, Some((LINE_STRONG, 1.0)));
@@ -1103,8 +1272,21 @@ impl Ui {
         // the body: the tab's name, then its rows
         let x0 = side + 32.0;
         let right = w - 32.0;
-        p.title(x0, 54.0, TABS[self.tab].1, 28.0, CREAM);
-        p.text(x0, 80.0, TABS[self.tab].2, 14.0, DIM, 1);
+        // connected to a server: the Model and Backend tabs are that server's
+        let pane = self.choices.server.clone();
+        if let Some(pn) = &pane {
+            if self.sdraft.is_none() {
+                self.sdraft = pn.view.as_ref().map(|v| v.settings.clone());
+            }
+        }
+        let remote = pane.is_some() && (self.tab == 1 || self.tab == TAB_BACKEND);
+        let (title, sub) = match (&pane, self.tab) {
+            (Some(pn), 1) => ("Model", format!("The mind behind Autumn, running on {}.", pn.address)),
+            (Some(pn), TAB_BACKEND) => ("Server", format!("The PC that runs the model: {}.", pn.address)),
+            _ => (TABS[self.tab].1, TABS[self.tab].2.to_string()),
+        };
+        p.title(x0, 54.0, title, 28.0, CREAM);
+        p.text(x0, 80.0, &sub, 14.0, DIM, 1);
         let y0 = 98.0;
         let mut pop: Option<Pop> = None;
         let mut rescan = false;
@@ -1138,6 +1320,7 @@ impl Ui {
                     p.pixmap(&c, x0 + (right - x0 - 200.0) / 2.0, y0 + 3.0 * ROW_H + 4.0);
                 }
             }
+            1 if remote => self.draw_server_model(p, cx, input, x0, right, y0, h, &mut pop),
             1 => {
                 setrow(p, x0, right, y0, "AI model", "A Qwen3.5, Qwen4 or Gemma 4 model with its vision file.", DIM);
                 let names: Vec<String> = self.choices.models.iter().map(|m| m.label()).collect();
@@ -1255,6 +1438,17 @@ impl Ui {
                 }
             }
             4 => {
+                if pane.is_some() {
+                    // this one is the client's own, and the Model tab shows the server's
+                    let y = y0 + 2.0 * ROW_H;
+                    setrow(p, x0, right, y, "Requests kept in memory", "Older steps are dropped past this.", DIM);
+                    let keep = [25usize, 50, 100, 200];
+                    let names: Vec<String> = keep.iter().map(|k| k.to_string()).collect();
+                    let cur = keep.iter().position(|k| *k == self.draft.agent.history_requests);
+                    if let Some(i) = seg(p, cx, right, y + ROW_H / 2.0 - 1.0, &names, cur) {
+                        self.draft.agent.history_requests = keep[i];
+                    }
+                }
                 setrow(p, x0, right, y0, "Let Autumn click and type", "Without it Autumn can only look and draw.", DIM);
                 if toggle(p, cx, right, y0 + ROW_H / 2.0 - 1.0, self.draft.agent.allow_input) {
                     self.draft.agent.allow_input = !self.draft.agent.allow_input;
@@ -1265,6 +1459,7 @@ impl Ui {
                     self.draft.agent.text_frame = !self.draft.agent.text_frame;
                 }
             }
+            _ if remote => self.draw_server_pane(p, cx, input, x0, right, y0, h, &mut pop, ev),
             _ => {
                 // strata-autumn-edition: install, check for updates, update
                 let working = matches!(st.state, SetupState::Working(_));
@@ -1323,7 +1518,7 @@ impl Ui {
 
         // the footer
         let by = h - 22.0 - 46.0;
-        p.text(x0, by + 28.0, "changes apply to the next Start", 13.0, DIM, 1);
+        p.text(x0, by + 28.0, if pane.is_some() { "kept on the server; restart it to apply" } else { "changes apply to the next Start" }, 13.0, DIM, 1);
         if button(p, cx, R::new(right - 150.0 - 12.0 - 130.0, by, 130.0, 46.0), "Cancel", None, Look::Plain) {
             self.screen = self.before_settings.clone();
             self.edit = None;
@@ -1332,6 +1527,11 @@ impl Ui {
         }
         if button(p, cx, R::new(right - 150.0, by, 150.0, 46.0), "Save", None, Look::Primary) {
             ev.push(UiEvent::SaveSettings(Box::new(self.draft.clone())));
+            if let (Some(sd), Some(v)) = (&self.sdraft, pane.as_ref().and_then(|pn| pn.view.as_ref())) {
+                if *sd != v.settings {
+                    ev.push(UiEvent::ServerSave(sd.clone()));
+                }
+            }
             // a message about the old settings (no model, ...) does not stay on the menu
             self.screen = if matches!(self.before_settings, Screen::Error(_)) { Screen::Menu } else { self.before_settings.clone() };
             self.edit = None;

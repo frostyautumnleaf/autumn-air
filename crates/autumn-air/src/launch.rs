@@ -102,6 +102,40 @@ pub fn release(server: &str) {
     let _ = agent(3).post(format!("http://{server}/autumn/release")).send_empty();
 }
 
+/// what to ask of a server's settings
+#[cfg(feature = "desktop")]
+pub enum ServerOp {
+    Look,
+    Save(air_core::lan::ServerSettings),
+    Restart,
+}
+
+/// Ask a server about its settings, change them, or restart it: the operations run in order and the last answer comes back
+/// (the server's view of itself, or the reason it refused).
+#[cfg(feature = "desktop")]
+pub fn server_call(server: &str, ops: Vec<ServerOp>) -> Result<air_core::lan::ServerView, String> {
+    let a = agent(10);
+    let mut last = Err("nothing to ask".to_string());
+    for op in ops {
+        let url = |p: &str| format!("http://{server}/autumn/{p}");
+        let r = match &op {
+            ServerOp::Look => a.get(url("settings")).call(),
+            ServerOp::Save(sd) => a.post(url("settings")).header("Content-Type", "application/json").send(serde_json::to_string(sd).map_err(|e| e.to_string())?),
+            ServerOp::Restart => a.post(url("restart")).send_empty(),
+        };
+        let mut r = r.map_err(|e| format!("Lost the server at {server}: {e}"))?;
+        if r.status().as_u16() != 200 {
+            let why = r.body_mut().read_json::<serde_json::Value>().ok().and_then(|v| v["error"]["message"].as_str().map(str::to_string)).unwrap_or_else(|| format!("the server answered {}", r.status().as_u16()));
+            return Err(why);
+        }
+        last = r.body_mut().read_json::<air_core::lan::ServerView>().map_err(|e| format!("the server's answer is not understood: {e}"));
+        if last.is_err() {
+            break;
+        }
+    }
+    last
+}
+
 #[cfg(feature = "desktop")]
 /// Connect to another PC's Autumn Air server: find it, check it speaks our language, take the model.
 /// The program then runs as always, with that server's Strata in place of its own.

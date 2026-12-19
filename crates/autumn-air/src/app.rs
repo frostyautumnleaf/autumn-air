@@ -19,7 +19,8 @@ use air_stage::font::{FontMetrics, Fonts};
 use air_stage::render::{IRect, Stage};
 use air_stage::tiny_skia::Pixmap;
 use air_core::strata_setup::{Op as SetupOp, Setup, State as SetupState};
-use air_stage::ui::{Choices, RunInfo, Screen, Ui, UiEvent, UiInput};
+use air_stage::ui::{Choices, RunInfo, Screen, ServerPane, Ui, UiEvent, UiInput};
+use air_core::lan::ServerView;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -104,12 +105,27 @@ pub struct App {
     info: RunInfo,
     /// the server PC being connected to (the Connect button), until the run ends
     remote: Option<String>,
+    /// the settings of the server this program is connected to (shown in Settings in place of this PC's model and backend)
+    srv: Srv,
     /// centre of the companion's window on the monitor
     center: (f32, f32),
     auto_started: bool,
     was_hidden: bool,
     quit: bool,
     signalled: &'static AtomicBool,
+}
+
+/// the server's side of Settings: what it last said, and the request on its way
+#[derive(Default)]
+struct Srv {
+    addr: Option<String>,
+    view: Option<ServerView>,
+    error: String,
+    rx: Option<Receiver<Result<ServerView, String>>>,
+    last: Option<Instant>,
+    /// the server was restarted from here while the model ran: connect again when it is back
+    reconnect: bool,
+    saw_restart: bool,
 }
 
 impl App {
@@ -173,6 +189,7 @@ impl App {
             setup,
             info: RunInfo::default(),
             remote: None,
+            srv: Srv::default(),
             center: (size.0 / 2.0, size.1 / 2.0),
             auto_started: false,
             was_hidden: false,
@@ -468,6 +485,19 @@ impl App {
                 self.rescan();
                 self.setup.refresh(&self.cfg.strata);
             }
+            UiEvent::ServerSave(sd) => self.server_ask(vec![launch::ServerOp::Save(sd)]),
+            UiEvent::ServerRestart(sd) => {
+                // the model goes away while the server loads: end the run (it comes back by itself when the server does)
+                if matches!(self.phase, Phase::Running(_)) {
+                    let shown = self.ui.screen.clone();
+                    self.stop();
+                    self.ui.screen = shown;
+                    self.ui.run_ended();
+                    self.srv.reconnect = true;
+                }
+                self.srv.saw_restart = false;
+                self.server_ask(vec![launch::ServerOp::Save(sd), launch::ServerOp::Restart]);
+            }
             UiEvent::Strata(op) => {
                 self.sync_qwen4();
                 self.setup.start(op, &self.cfg.strata, false)
@@ -479,6 +509,66 @@ impl App {
                 self.ui.choices.loras = scan_loras(&c, &self.paths);
             }
         }
+    }
+
+    /// send the server's settings requests on a thread; the answer is picked up by `server_sync`
+    fn server_ask(&mut self, ops: Vec<launch::ServerOp>) {
+        let Some(addr) = self.srv.addr.clone() else { return };
+        let (tx, rx) = channel();
+        self.srv.rx = Some(rx);
+        self.srv.last = Some(Instant::now());
+        let _ = std::thread::Builder::new().name("server-settings".into()).spawn(move || {
+            let _ = tx.send(launch::server_call(&addr, ops));
+        });
+    }
+
+    /// Keep what Settings shows of the server up to date while connected, and hand it to the Settings screen.
+    fn server_sync(&mut self) {
+        let connected = self.run_info().server;
+        if !connected.is_empty() {
+            if self.srv.addr.as_deref() != Some(connected.as_str()) {
+                self.srv = Srv { addr: Some(connected), ..Srv::default() };
+            }
+        } else if self.ui.screen != Screen::Settings && !self.srv.reconnect {
+            self.srv = Srv::default();
+        }
+        let Some(addr) = self.srv.addr.clone() else {
+            self.ui.choices.server = None;
+            return;
+        };
+        if let Some(rx) = &self.srv.rx {
+            if let Ok(r) = rx.try_recv() {
+                self.srv.rx = None;
+                match r {
+                    Ok(v) => {
+                        self.srv.saw_restart |= v.status == "restarting";
+                        self.srv.view = Some(v);
+                        self.srv.error.clear();
+                    }
+                    Err(e) => {
+                        // a server that is loading answers refused or not at all for a moment
+                        self.srv.error = e;
+                    }
+                }
+            }
+        }
+        let busy = self.srv.rx.is_some();
+        let restarting = self.srv.view.as_ref().is_some_and(|v| v.status == "restarting") || self.srv.reconnect;
+        let every = if restarting { 800 } else { 2500 };
+        if !busy && self.ui.screen == Screen::Settings && self.srv.last.is_none_or(|t| t.elapsed().as_millis() > every) {
+            self.server_ask(vec![launch::ServerOp::Look]);
+        }
+        // the server is back after a restart from here, and the settings are closed: connect again
+        if self.srv.reconnect && self.ui.screen != Screen::Settings && matches!(self.phase, Phase::Menu) {
+            let v = self.srv.view.as_ref();
+            if self.srv.saw_restart && v.is_some_and(|v| v.status == "ready") && !busy {
+                self.srv.reconnect = false;
+                self.connect(addr.clone());
+            } else if v.is_some_and(|v| v.status == "failed") && !busy {
+                self.srv.reconnect = false;
+            }
+        }
+        self.ui.choices.server = Some(ServerPane { address: addr, view: self.srv.view.clone(), error: self.srv.error.clone(), busy });
     }
 
     fn poll_launch(&mut self) {
@@ -705,6 +795,7 @@ impl Frontend for App {
 
     fn ui_render(&mut self, dt: f32, input: &UiInput, scale: f32) -> Pixmap {
         self.ui.choices.strata = self.setup.snapshot();
+        self.server_sync();
         let (mut pm, events) = self.ui.render(dt, input, &self.info, &self.cfg, scale);
         for e in events {
             self.handle(e);
