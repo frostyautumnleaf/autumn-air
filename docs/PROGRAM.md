@@ -127,7 +127,11 @@ Gemma 4 (`gemma4`): `strata-gemma` on one card (the first card picked), started 
 (`--lora`) and, when an `mtp-*.gguf` (Gemma 4's own small drafter, architecture `gemma4-assistant`) sits next to the model,
 `--mtp` with `draft` words guessed ahead (at most 3: 2, 3, 4 and 6 were measured and 3 was the fastest; about 1.5x
 faster writing, the same text distribution). A LoRA that is not merged costs speed (68 instead of 91 words a second on an
-RTX 5070 Ti), MTP gets most of it back. The agent's thinking setting is passed as it is.
+RTX 5070 Ti), MTP gets most of it back. The agent's thinking setting is passed as it is. Prompts are read in chunks of
+2048 tokens (`--chunk`), and when more than one card is picked the other cards each hold a copy of the picture tower
+(`--vision-gpus`): the first card reads the prompt, the others encode the four pictures of a step. One step (four 1280x720
+frames, ~1800 prompt tokens) took 16 s on three RTX 3060 before this and 2.0 s after; a `--chunk` or `--vision-gpus` in the
+config's extra arguments wins.
 
 Models: a Qwen3.5 / Qwen3.6 family model (dense or MoE) with its `mmproj` file, or **Qwen4-35B-A3B** (`qwen4exp`, files in
 one or two parts). Qwen4 runs on a second engine build that Strata compiles for its shape (`build-q4lite`), and needs a pack
