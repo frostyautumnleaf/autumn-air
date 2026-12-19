@@ -117,6 +117,36 @@ fn main() {
         bgp.draw_pixmap(20, 20, pm.as_ref(), &resvg::tiny_skia::PixmapPaint::default(), resvg::tiny_skia::Transform::identity(), None);
         bgp.save_png(format!("{out}/ui_{name}.png")).unwrap();
     }
+    // every tab of the settings, and a drop-down that is open
+    ui.choices.strata = Snapshot { state: State::UpdateAvailable(3), root: Some("/home/user/.config/autumn_air/strata-autumn-edition".into()), version: "ecc1fdc, 2026-12-18".into(), ..Default::default() };
+    for tab in 0..6 {
+        ui.screen = Screen::Settings;
+        ui.open_settings(&cfg);
+        ui.show_tab(tab);
+        let mut pm = None;
+        for _ in 0..10 { let (p, _) = ui.render(1.0 / 30.0, &UiInput::default(), &info, &cfg, 1.0); pm = Some(p); }
+        pm.unwrap().save_png(format!("{out}/ui_tab{tab}.png")).unwrap();
+    }
+    ui.show_tab(2);
+    let click = UiInput { clicks: vec![(700.0, 120.0, 0)], pointer: Some((700.0, 120.0)), ..Default::default() };
+    ui.render(1.0 / 30.0, &click, &info, &cfg, 1.0);
+    let hover = UiInput { pointer: Some((700.0, 190.0)), ..Default::default() };
+    let (pm, _) = ui.render(1.0 / 30.0, &hover, &info, &cfg, 1.0);
+    pm.save_png(format!("{out}/ui_dropdown.png")).unwrap();
+    // loading at each step, and the menu with each backend state
+    ui.screen = Screen::Loading;
+    for (i, text) in ["connecting to the backend", "starting strata-autumn-edition", "loading Qwen3.5-4B onto the GPU"].iter().enumerate() {
+        let inf = RunInfo { loading_text: text.to_string(), loading_secs: 14.0 + i as f32 * 40.0, ..Default::default() };
+        let mut pm = None;
+        for _ in 0..10 { let (p, _) = ui.render(1.0 / 30.0, &UiInput::default(), &inf, &cfg, 1.0); pm = Some(p); }
+        pm.unwrap().save_png(format!("{out}/ui_loading{i}.png")).unwrap();
+    }
+    let mut nocfg = cfg.clone();
+    nocfg.model.path = None;
+    ui.screen = Screen::Menu;
+    let mut pm = None;
+    for _ in 0..10 { let (p, _) = ui.render(1.0 / 30.0, &UiInput::default(), &info, &nocfg, 1.0); pm = Some(p); }
+    pm.unwrap().save_png(format!("{out}/ui_menu_nomodel.png")).unwrap();
     // settings with the backend in each state
     use air_core::strata_setup::{Op, Snapshot, State};
     let root = Some(std::path::PathBuf::from("/home/user/.config/autumn_air/strata-autumn-edition"));
@@ -130,6 +160,7 @@ fn main() {
         ui.choices.strata = snap;
         ui.screen = Screen::Settings;
         ui.open_settings(&cfg);
+        ui.show_tab(5);
         let mut pm = None;
         for _ in 0..10 { let (p, _) = ui.render(1.0 / 30.0, &UiInput::default(), &info, &cfg, 1.0); pm = Some(p); }
         pm.unwrap().save_png(format!("{out}/ui_settings_{name}.png")).unwrap();

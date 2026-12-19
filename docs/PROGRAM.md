@@ -60,7 +60,15 @@ panel: a text box to type to the agent, Pause/Resume, Settings (applied on the n
 shuts the backend down and the companion returns to the middle of the screen. The panel closes by itself when
 the agent is about to click or type, so the keyboard goes to the app and not to the panel.
 
-**Settings**: companion (Mistral, Drift), the agent's cursor (Leaflet, Pumpkin), AI model, screen, video
+**Look ("Hearth")**: a dark bark card with an amber edge, a serif title and one clear action a screen. The menu
+shows two status pills (the model, the backend); a start that cannot work (no model, ...) shows a callout with the reason
+and an "Open Settings" action instead of a broken window; loading is a checklist (preparing the model, starting the
+engine, loading it onto the GPU) with the time; the floating icon is the companion with a coloured status dot (green
+watching, amber thinking, blue listening, grey paused, red problem). The type is DM Sans and Fraunces (SIL Open Font
+License, bundled in `crates/air-stage/assets/fonts`); a system font fills in characters they lack.
+
+**Settings** has six tabs in a sidebar (Look, Model, Video, Voice, Agent, Backend), each setting with a hint under its name;
+a dot on Backend and a card in the sidebar tell when Strata has new changes or is installing. What they hold: companion (Mistral, Drift), the agent's cursor (Leaflet, Pumpkin), AI model, screen, video
 frames a second, video size (the screen's own size by default), whether the video is made on the GPU (on by default), context size, KV cache type (fp8 default), requests kept, speech on/off,
 Whisper model, microphone, whether the agent may click and type, whether the text it writes on the screen has a dark box
 and an amber outline behind it (**off** by default: only the letters, with a soft shadow; `[agent] text_frame` in

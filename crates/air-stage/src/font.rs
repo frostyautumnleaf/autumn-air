@@ -1,4 +1,5 @@
-//! Text: a system sans-serif font, rasterized with fontdue and cached per glyph.
+//! Text: DM Sans (body) and Fraunces (titles), bundled with the program, rasterized with fontdue and
+//! cached per glyph. A system sans-serif font fills in the characters they lack (other alphabets).
 use air_core::director::{Geometry, TextMetrics};
 use air_core::world::TextBox;
 use resvg::tiny_skia::Pixmap;
@@ -12,10 +13,21 @@ struct Glyph {
     bm: Vec<u8>,
 }
 
+/// regular, bold, or the serif of titles
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Face {
+    Regular,
+    Bold,
+    Title,
+}
+
 pub struct Fonts {
     regular: fontdue::Font,
     bold: fontdue::Font,
-    cache: RefCell<HashMap<(char, u32, bool), Rc<Glyph>>>,
+    title: fontdue::Font,
+    /// the system font, for characters the bundled ones lack
+    fallback: Option<(fontdue::Font, fontdue::Font)>,
+    cache: RefCell<HashMap<(char, u32, Face), Rc<Glyph>>>,
 }
 
 fn load_face(db: &fontdb::Database, weight: u16) -> Option<fontdue::Font> {
@@ -25,22 +37,43 @@ fn load_face(db: &fontdb::Database, weight: u16) -> Option<fontdue::Font> {
     db.with_face_data(id, |data, index| fontdue::Font::from_bytes(data, fontdue::FontSettings { collection_index: index, ..Default::default() }).ok()).flatten()
 }
 
+fn bundled(data: &'static [u8]) -> Result<fontdue::Font, String> {
+    fontdue::Font::from_bytes(data, fontdue::FontSettings::default()).map_err(|e| format!("a bundled font did not load: {e}"))
+}
+
 impl Fonts {
     pub fn load() -> Result<Rc<Fonts>, String> {
+        let regular = bundled(include_bytes!("../assets/fonts/DMSans-Regular.ttf"))?;
+        let bold = bundled(include_bytes!("../assets/fonts/DMSans-Bold.ttf"))?;
+        let title = bundled(include_bytes!("../assets/fonts/Fraunces-SemiBold.ttf"))?;
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
-        let regular = load_face(&db, 400).ok_or("no system font found: install a sans-serif font such as Noto Sans or DejaVu Sans")?;
-        let bold = load_face(&db, 700).unwrap_or_else(|| load_face(&db, 400).unwrap());
-        Ok(Rc::new(Fonts { regular, bold, cache: RefCell::new(HashMap::new()) }))
+        let fallback = load_face(&db, 400).map(|r| (r, load_face(&db, 700).unwrap_or_else(|| load_face(&db, 400).unwrap())));
+        Ok(Rc::new(Fonts { regular, bold, title, fallback, cache: RefCell::new(HashMap::new()) }))
     }
 
-    fn glyph(&self, ch: char, px: f32, bold: bool) -> Rc<Glyph> {
-        let key = (ch, (px * 4.0) as u32, bold);
+    fn face(&self, ch: char, face: Face) -> &fontdue::Font {
+        let f = match face {
+            Face::Regular => &self.regular,
+            Face::Bold => &self.bold,
+            Face::Title => &self.title,
+        };
+        if f.lookup_glyph_index(ch) != 0 {
+            return f;
+        }
+        match &self.fallback {
+            Some((r, _)) if face == Face::Regular => r,
+            Some((_, b)) => b,
+            None => f,
+        }
+    }
+
+    fn glyph(&self, ch: char, px: f32, face: Face) -> Rc<Glyph> {
+        let key = (ch, (px * 4.0) as u32, face);
         if let Some(g) = self.cache.borrow().get(&key) {
             return g.clone();
         }
-        let f = if bold { &self.bold } else { &self.regular };
-        let (m, bm) = f.rasterize(ch, px);
+        let (m, bm) = self.face(ch, face).rasterize(ch, px);
         let g = Rc::new(Glyph { m, bm });
         let mut c = self.cache.borrow_mut();
         if c.len() > 6000 {
@@ -50,13 +83,21 @@ impl Fonts {
         g
     }
 
+    fn advance_of(&self, ch: char, px: f32, face: Face) -> f32 {
+        self.face(ch, face).metrics(ch, px).advance_width
+    }
+
     pub fn advance(&self, ch: char, px: f32, bold: bool) -> f32 {
-        let f = if bold { &self.bold } else { &self.regular };
-        f.metrics(ch, px).advance_width
+        self.advance_of(ch, px, if bold { Face::Bold } else { Face::Regular })
     }
 
     pub fn measure(&self, text: &str, px: f32, bold: bool) -> f32 {
         text.chars().map(|c| self.advance(c, px, bold)).sum()
+    }
+
+    /// width of text in the serif of titles
+    pub fn measure_title(&self, text: &str, px: f32) -> f32 {
+        text.chars().map(|c| self.advance_of(c, px, Face::Title)).sum()
     }
 
     pub fn line_height(&self, px: f32) -> f32 {
@@ -102,9 +143,13 @@ impl Fonts {
         lines
     }
 
-    /// `x` is the left edge, `base` the baseline. `weight` 1 regular, 2 bold, 3 heavy.
+    /// `x` is the left edge, `base` the baseline. `weight` 1 regular, 2 bold, 3 heavy, 4 the serif of titles.
     pub fn draw(&self, pm: &mut Pixmap, x: f32, base: f32, text: &str, px: f32, color: [u8; 4], weight: u8) {
-        let bold = weight >= 2;
+        let face = match weight {
+            4 => Face::Title,
+            2.. => Face::Bold,
+            _ => Face::Regular,
+        };
         let passes: &[(f32, f32)] = if weight >= 3 { &[(0.0, 0.0), (0.6, 0.0), (0.0, 0.5)] } else { &[(0.0, 0.0)] };
         let (w, h) = (pm.width() as i32, pm.height() as i32);
         let data = pm.data_mut();
@@ -114,7 +159,7 @@ impl Fonts {
                 if ch == '\n' {
                     continue;
                 }
-                let g = self.glyph(ch, px, bold);
+                let g = self.glyph(ch, px, face);
                 let gx = (pen + g.m.xmin as f32).round() as i32;
                 let gy = (base + dy - g.m.height as f32 - g.m.ymin as f32).round() as i32;
                 for row in 0..g.m.height {

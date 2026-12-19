@@ -39,3 +39,5 @@ or in `~/strata-autumn-edition`. To build by hand: `cargo build --release`, then
 Crates: `air-core` (settings, tools, the agent loop, the backend), `air-stage` (everything that is drawn),
 `air-desktop` (the platform layer: Wayland overlay, screen capture, input), `air-speech` (Whisper on the CPU),
 `autumn-air` (the program).
+
+The type is DM Sans and Fraunces, both under the SIL Open Font License (copies in `crates/air-stage/assets/fonts`).
