@@ -1,6 +1,7 @@
 //! Starting the inference backend (strata-autumn-edition) without blocking the overlay.
 use air_core::config::Config;
 use air_core::gguf::ModelInfo;
+#[cfg(feature = "desktop")]
 use air_core::lan::{self, Info};
 use air_core::paths::Paths;
 use air_core::strata::{self, Backend};
