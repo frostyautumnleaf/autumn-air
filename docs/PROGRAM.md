@@ -12,6 +12,14 @@
   Install and Update also build Strata's Gemma 4 / Muse-Glimmer engine (`build-gemma/strata-gemma`, a small
   separate build; if it fails the install goes on and the log says so). The agent itself still runs on the
   Qwen engines only: Gemma 4 reads pictures but not video, so Autumn Air does not offer a Gemma model.
+- optional: a **LoRA adapter** (a llama.cpp adapter GGUF, such as the `adapter.gguf` of each step of an Autumn Conditioning
+  training run). **Settings > Model > LoRA** lists the adapters it finds, like the model list: in `<Autumn Air folder>/loras`,
+  the LoRA folder of the settings (`[model] lora_dirs`, searched up to three folders deep, so `run/checkpoint-250/adapter.gguf`
+  is found), the model folders and the chosen model's folder. The chosen one (`[model] lora`, or `--lora FILE` for one run,
+  also with `--server`) is passed to Strata as `--lora` when Start runs. Strata loads adapters on Qwen4 models only, so for any
+  other model Start refuses with a message; an adapter made for another architecture is refused too. Not verified end to end
+  with Strata's Qwen4 engine on a card yet (the graphics cards were busy training), only the list, the checks and the
+  arguments that are passed.
 - a **Qwen3.5 / Qwen3.6 GGUF with its vision file** (`mmproj*.gguf` in the same folder). The model must read
   video, so a model without a vision projector is refused with a message. Dense Qwen3.5 models work since
   strata-autumn-edition gained dense Qwen3.5 support; the 4B is fine to try, a bigger model is better at

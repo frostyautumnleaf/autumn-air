@@ -243,7 +243,9 @@ fn prepare_qwen4(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
                  // Qwen4 reads a prompt about 1.5x faster with fp16 keys and values than with fp8 (measured: 1,350 -> 2,050 tokens/s on three RTX 3060)
                  if cfg.kv == "fp8" { "fp16".into() } else { cfg.kv.clone() }, "--spec".into(), "2".into(), "--vram-reserve-mib".into(), "512".into(),
                  // the model's n-gram (per-layer embedding) tables are read from the SSD instead of taking RAM
-                 "--ple-io".into(), "direct".into(), "--vision".into()], cfg.args.clone()].concat();
+                 "--ple-io".into(), "direct".into(), "--vision".into()],
+                 // a LoRA adapter chosen in Settings (llama.cpp adapter GGUF): the engine applies it while the model runs
+                 cfg.lora.as_ref().map(|l| vec!["--lora".to_string(), l.to_string_lossy().to_string()]).unwrap_or_default(), cfg.args.clone()].concat();
     let mut env = cfg.env.clone();
     env.entry("STRATA_NO_ARENA_THP".to_string()).or_insert_with(|| "1".to_string());
     let mut run = json!({

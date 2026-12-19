@@ -37,6 +37,10 @@ pub struct ModelCfg {
     pub path: Option<PathBuf>,
     /// folders searched for models (besides `<config>/models`)
     pub dirs: Vec<PathBuf>,
+    /// the LoRA adapter (a llama.cpp adapter GGUF) loaded with the model; none = the model as it is
+    pub lora: Option<PathBuf>,
+    /// folders searched for adapters (besides `<config>/loras`, the model's folder and the model folders)
+    pub lora_dirs: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -91,6 +95,9 @@ pub struct StrataCfg {
     /// set by the program when the chosen model is a Qwen4: Strata also needs its `q4_lite` engine build
     #[serde(skip)]
     pub qwen4: bool,
+    /// set by the program from `[model] lora` when the run starts: the adapter Strata loads with the model (Qwen4 only)
+    #[serde(skip)]
+    pub lora: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -169,7 +176,7 @@ impl Default for Config {
 }
 impl Default for ModelCfg {
     fn default() -> Self {
-        ModelCfg { path: None, dirs: vec![] }
+        ModelCfg { path: None, dirs: vec![], lora: None, lora_dirs: vec![] }
     }
 }
 impl Default for VideoCfg {
@@ -179,7 +186,7 @@ impl Default for VideoCfg {
 }
 impl Default for StrataCfg {
     fn default() -> Self {
-        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: Gpus::auto(), prefill: "auto".into(), draft: 4, layer_split: "auto".into(), args: vec![], env: Default::default(), headless: false, qwen4: false }
+        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: Gpus::auto(), prefill: "auto".into(), draft: 4, layer_split: "auto".into(), args: vec![], env: Default::default(), headless: false, qwen4: false, lora: None }
     }
 }
 impl Default for SpeechCfg {

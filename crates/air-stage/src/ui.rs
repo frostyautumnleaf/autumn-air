@@ -9,7 +9,7 @@ use crate::font::Fonts;
 use crate::render::rrect_path;
 use air_core::agent::AgentState;
 use air_core::config::Config;
-use air_core::gguf::ModelInfo;
+use air_core::gguf::{self, ModelInfo};
 use air_core::strata_setup::{Op as SetupOp, Snapshot as SetupSnapshot, State as SetupState};
 use resvg::tiny_skia::{self as sk, Color, FillRule, Paint, Pixmap, PixmapPaint, Transform};
 use std::cell::RefCell;
@@ -87,6 +87,8 @@ pub struct RunInfo {
 #[derive(Default, Clone)]
 pub struct Choices {
     pub models: Vec<ModelInfo>,
+    /// LoRA adapters found in the folders searched for them
+    pub loras: Vec<ModelInfo>,
     pub outputs: Vec<String>,
     /// the monitor the companion is on now
     pub current_output: String,
@@ -141,6 +143,7 @@ enum Look {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Field {
     ModelDir,
+    LoraDir,
     StrataRoot,
 }
 
@@ -585,7 +588,7 @@ impl Ui {
     fn natural(&self) -> (u32, u32) {
         match &self.screen {
             Screen::Menu => (400, 568),
-            Screen::Settings => (940, 640),
+            Screen::Settings => (940, 716),
             Screen::Loading => (380, 410),
             Screen::Running => (120, 120),
             Screen::Panel => (420, 392),
@@ -1136,7 +1139,7 @@ impl Ui {
                 }
             }
             1 => {
-                setrow(p, x0, right, y0, "AI model", "A Qwen3.5 model with its vision file.", DIM);
+                setrow(p, x0, right, y0, "AI model", "A Qwen3.5 or Qwen4 model with its vision file.", DIM);
                 let names: Vec<String> = self.choices.models.iter().map(|m| m.label()).collect();
                 let cur = self.draft.model.path.as_ref().and_then(|pth| self.choices.models.iter().position(|m| &m.path == pth));
                 let empty = if names.is_empty() { "none found: set a model folder below" } else { "choose a model" };
@@ -1144,6 +1147,20 @@ impl Ui {
                     self.draft.model.path = Some(self.choices.models[i].path.clone());
                 }
                 let y = y0 + ROW_H;
+                setrow(p, x0, right, y, "LoRA", "Loaded with the model (Qwen4 only).", DIM);
+                let mut names: Vec<String> = vec!["none".to_string()];
+                names.extend(self.choices.loras.iter().map(|m| gguf::lora_label(&m.path)));
+                let (cur, shown) = match &self.draft.model.lora {
+                    None => (Some(0), "none".to_string()),
+                    Some(pth) => match self.choices.loras.iter().position(|m| &m.path == pth) {
+                        Some(i) => (Some(i + 1), String::new()),
+                        None => (None, format!("missing: {}", gguf::lora_label(pth))),
+                    },
+                };
+                if let Some(i) = self.select(p, cx, control(right, y, 330.0, 42.0), 9, &names, cur, &shown, &mut pop, h) {
+                    self.draft.model.lora = if i == 0 { None } else { Some(self.choices.loras[i - 1].path.clone()) };
+                }
+                let y = y0 + 2.0 * ROW_H;
                 setrow(p, x0, right, y, "Context size", "How much Autumn can keep in mind.", DIM);
                 let sizes = [16384u32, 24576, 32768, 49152, 65536, 98304, 131072];
                 let names: Vec<String> = sizes.iter().map(|s| format!("{s} tokens")).collect();
@@ -1151,14 +1168,14 @@ impl Ui {
                 if let Some(i) = self.select(p, cx, control(right, y, 260.0, 42.0), 6, &names, cur, &format!("{} tokens", self.draft.strata.context), &mut pop, h) {
                     self.draft.strata.context = sizes[i];
                 }
-                let y = y0 + 2.0 * ROW_H;
+                let y = y0 + 3.0 * ROW_H;
                 setrow(p, x0, right, y, "KV cache type", "fp8 is the safe choice; fp4 saves memory.", DIM);
                 let kv: Vec<String> = ["fp4", "fp8", "fp16"].iter().map(|s| s.to_string()).collect();
                 let cur = kv.iter().position(|k| *k == self.draft.strata.kv);
                 if let Some(i) = seg(p, cx, right, y + ROW_H / 2.0 - 1.0, &kv, cur) {
                     self.draft.strata.kv = kv[i].clone();
                 }
-                let y = y0 + 3.0 * ROW_H;
+                let y = y0 + 4.0 * ROW_H;
                 setrow(p, x0, right, y, "Requests kept in memory", "Older steps are dropped past this.", DIM);
                 let keep = [25usize, 50, 100, 200];
                 let names: Vec<String> = keep.iter().map(|k| k.to_string()).collect();
@@ -1166,11 +1183,18 @@ impl Ui {
                 if let Some(i) = seg(p, cx, right, y + ROW_H / 2.0 - 1.0, &names, cur) {
                     self.draft.agent.history_requests = keep[i];
                 }
-                let y = y0 + 4.0 * ROW_H;
+                let y = y0 + 5.0 * ROW_H;
                 setrow(p, x0, right, y, "Model folder", "Where Autumn looks for model files.", DIM);
                 let dir = self.draft.model.dirs.first().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
                 if let Some(v) = self.text_field(p, cx, input, control(right, y, 330.0, 42.0), Field::ModelDir, dir) {
                     self.draft.model.dirs = if v.is_empty() { vec![] } else { vec![v.into()] };
+                    rescan = true;
+                }
+                let y = y0 + 6.0 * ROW_H;
+                setrow(p, x0, right, y, "LoRA folder", "Where Autumn looks for adapters.", DIM);
+                let dir = self.draft.model.lora_dirs.first().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+                if let Some(v) = self.text_field(p, cx, input, control(right, y, 330.0, 42.0), Field::LoraDir, dir) {
+                    self.draft.model.lora_dirs = if v.is_empty() { vec![] } else { vec![v.into()] };
                     rescan = true;
                 }
             }

@@ -280,6 +280,9 @@ pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static Atomic
     if let Some(m) = &opts.model {
         cfg.model.path = Some(m.clone());
     }
+    if let Some(l) = &opts.lora {
+        cfg.model.lora = Some(l.clone());
+    }
     // nobody sits at this PC: every card that Strata can use is used, unless the settings or --gpus name some
     cfg.strata.headless = true;
     if let Some(g) = &opts.gpus {
@@ -289,6 +292,10 @@ pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static Atomic
     let model = if opts.backend.is_some() { None } else { Some(choose_model(&cfg, &paths)?) };
     if let Some(m) = &model {
         cfg.strata.qwen4 = m.arch == air_core::gguf::QWEN4;
+        if let Some(l) = &cfg.model.lora {
+            gguf::check_lora(l, m)?;
+        }
+        cfg.strata.lora = cfg.model.lora.clone();
     }
     if opts.backend.is_none() {
         ensure_strata(&cfg, &paths, signalled)?;

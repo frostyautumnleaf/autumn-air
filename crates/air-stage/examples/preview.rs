@@ -90,7 +90,7 @@ fn main() {
     cfg.model.path = Some("/models/Qwen3.5-4B/Qwen3.5-4B-UD-Q8_K_XL.gguf".into());
     cfg.model.dirs = vec!["/mnt/terrabyte/ai/models".into()];
     let mut ui = Ui::new(fonts.clone(), &cfg);
-    ui.choices = Choices { models: air_core::gguf::scan(&["/mnt/terrabyte/ai/models/Qwen3.5-4B".into()]), current_output: "DP-1".into(), outputs: vec!["DP-1".into(), "HDMI-A-1".into()], mics: vec!["Built-in".into()], ..Default::default() };
+    ui.choices = Choices { models: air_core::gguf::scan(&["/mnt/terrabyte/ai/models/Qwen3.5-4B".into()]), loras: air_core::gguf::scan_loras(&["/home/barnabas/Desktop/computer_use_training/35b-swift-q4-steps".into()]), current_output: "DP-1".into(), outputs: vec!["DP-1".into(), "HDMI-A-1".into()], mics: vec!["Built-in".into()], ..Default::default() };
     let info = RunInfo { loading_text: "Loading the model into the GPU".into(), loading_secs: 14.0, state: Some(air_core::agent::AgentState::Thinking), step_ms: 410, prompt_tokens: 1650, reused_tokens: 1230, requests: 12, ..Default::default() };
     for (name, scr) in [("menu", Screen::Menu), ("loading", Screen::Loading), ("running", Screen::Running), ("panel", Screen::Panel), ("settings", Screen::Settings), ("error", Screen::Error("The Strata engine is not built: build it in the strata-autumn-edition folder.".into()))] {
         ui.screen = scr;
@@ -128,6 +128,11 @@ fn main() {
         for _ in 0..10 { let (p, _) = ui.render(1.0 / 30.0, &UiInput::default(), &info, &cfg, 1.0); pm = Some(p); }
         pm.unwrap().save_png(format!("{out}/ui_tab{tab}.png")).unwrap();
     }
+    ui.show_tab(1);
+    let click = UiInput { clicks: vec![(740.0, 208.0, 0)], pointer: Some((740.0, 208.0)), ..Default::default() };
+    ui.render(1.0 / 30.0, &click, &info, &cfg, 1.0);
+    let (pm, _) = ui.render(1.0 / 30.0, &UiInput { pointer: Some((740.0, 290.0)), ..Default::default() }, &info, &cfg, 1.0);
+    pm.save_png(format!("{out}/ui_lora_dropdown.png")).unwrap();
     ui.show_tab(2);
     let click = UiInput { clicks: vec![(700.0, 120.0, 0)], pointer: Some((700.0, 120.0)), ..Default::default() };
     ui.render(1.0 / 30.0, &click, &info, &cfg, 1.0);

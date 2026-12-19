@@ -19,6 +19,7 @@ pub struct Opts {
     /// start the backend at once instead of waiting for the Start button
     pub auto_start: bool,
     pub model: Option<PathBuf>,
+    pub lora: Option<PathBuf>,
     pub monitor: Option<String>,
     pub no_speech: bool,
     pub no_input: bool,
@@ -39,6 +40,7 @@ usage: autumn-air [options]
 
   --auto-start         start the inference backend right away
   --model FILE         use this GGUF model this time
+  --lora FILE          load this LoRA adapter (a llama.cpp adapter GGUF) with the model this time (Qwen4 models)
   --monitor NAME       work on this monitor (e.g. DP-1)
   --no-speech          do not listen to the microphone
   --no-input           the agent may draw and write, but never click or type
@@ -86,6 +88,7 @@ fn parse() -> Result<Opts, String> {
             "--gpus" => o.gpus = Some(air_core::config::Gpus::parse(&val("--gpus")?)?),
             "--port" => o.port = Some(val("--port")?.parse().map_err(|_| "--port needs a number".to_string())?),
             "--model" => o.model = Some(val("--model")?.into()),
+            "--lora" => o.lora = Some(val("--lora")?.into()),
             "--monitor" => o.monitor = Some(val("--monitor")?),
             "--speech-wav" => o.wav = Some(val("--speech-wav")?.into()),
             "--backend" => o.backend = Some(val("--backend")?.trim_end_matches('/').to_string()),

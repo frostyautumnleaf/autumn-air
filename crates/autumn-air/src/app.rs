@@ -115,6 +115,9 @@ pub struct App {
 impl App {
     pub fn new(paths: Paths, mut cfg: Config, opts: Opts, signalled: &'static AtomicBool) -> Result<App, String> {
         let fonts = Fonts::load()?;
+        if let Some(l) = &opts.lora {
+            cfg.model.lora = Some(l.clone());
+        }
         if let Some(m) = &opts.model {
             cfg.model.path = Some(m.clone());
         }
@@ -126,6 +129,7 @@ impl App {
         let mut ui = Ui::new(fonts.clone(), &cfg);
         let mut app_choices = Choices::default();
         app_choices.models = scan_models(&cfg, &paths);
+        app_choices.loras = scan_loras(&cfg, &paths);
         app_choices.mics = speech::microphones();
         ui.choices = app_choices;
         // no model chosen (or the chosen one is gone): take the first one that can be used
@@ -181,6 +185,7 @@ impl App {
     fn sync_qwen4(&mut self) {
         let arch = self.cfg.model.path.as_ref().and_then(|p| self.ui.choices.models.iter().find(|m| &m.path == p).cloned().or_else(|| gguf::probe(p))).map(|m| m.arch);
         self.cfg.strata.qwen4 = arch.as_deref() == Some(gguf::QWEN4);
+        self.cfg.strata.lora = self.cfg.model.lora.clone();
         self.setup.refresh(&self.cfg.strata);
     }
 
@@ -189,6 +194,9 @@ impl App {
         let info = self.ui.choices.models.iter().find(|m| m.path == path).cloned().or_else(|| gguf::probe(&path)).ok_or_else(|| format!("{} is not a readable GGUF model.", path.display()))?;
         if !info.usable() {
             return Err(format!("{} cannot be used: the agent needs a Qwen3.5 family model with a vision projector (mmproj file) next to it, because it watches the screen as video.", info.label()));
+        }
+        if let Some(l) = &self.cfg.model.lora {
+            gguf::check_lora(l, &info)?;
         }
         Ok(info)
     }
@@ -412,6 +420,7 @@ impl App {
 
     fn rescan(&mut self) {
         self.ui.choices.models = scan_models(&self.cfg, &self.paths);
+        self.ui.choices.loras = scan_loras(&self.cfg, &self.paths);
     }
 
     fn handle(&mut self, e: UiEvent) {
@@ -465,6 +474,7 @@ impl App {
                 let mut c = *c;
                 c.model.path = c.model.path.take();
                 self.ui.choices.models = scan_models(&c, &self.paths);
+                self.ui.choices.loras = scan_loras(&c, &self.paths);
             }
         }
     }
@@ -559,6 +569,20 @@ impl Drop for App {
             let _ = h.join();
         }
     }
+}
+
+/// the adapters in the LoRA folders, `<config>/loras`, the model folders and the chosen model's folder
+fn scan_loras(cfg: &Config, paths: &Paths) -> Vec<ModelInfo> {
+    let mut dirs = cfg.model.lora_dirs.clone();
+    dirs.push(paths.loras());
+    dirs.extend(cfg.model.dirs.iter().cloned());
+    if let Some(d) = cfg.model.path.as_ref().and_then(|p| p.parent()) {
+        dirs.push(d.to_path_buf());
+    }
+    if let Some(d) = cfg.model.lora.as_ref().and_then(|p| p.parent()) {
+        dirs.push(d.to_path_buf());
+    }
+    gguf::scan_loras(&dirs)
 }
 
 fn scan_models(cfg: &Config, paths: &Paths) -> Vec<ModelInfo> {

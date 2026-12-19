@@ -12,6 +12,8 @@ pub struct ModelInfo {
     /// `mmproj*.gguf` in the same folder (Strata's vision reader needs it to read video)
     pub mmproj: Option<PathBuf>,
     pub bytes: u64,
+    /// a LoRA adapter file (`general.type = adapter`), not a model
+    pub adapter: bool,
 }
 
 /// architectures Strata's Qwen3.5 / Qwen3.6 engine runs (video reading needs a projector next to the file)
@@ -100,13 +102,17 @@ pub fn probe(path: &Path) -> Option<ModelInfo> {
     let _version = u32le(&mut r).ok()?;
     let _tensors = u64le(&mut r).ok()?;
     let kvs = u64le(&mut r).ok()?;
-    let (mut arch, mut name) = (String::new(), String::new());
+    let (mut arch, mut name, mut kind) = (String::new(), String::new(), String::new());
     for _ in 0..kvs.min(4096) {
         let key = string(&mut r).ok()?;
         let ty = u32le(&mut r).ok()?;
-        if ty == 8 && (key == "general.architecture" || key == "general.name") {
+        if ty == 8 && (key == "general.architecture" || key == "general.name" || key == "general.type") {
             let v = string(&mut r).ok()?;
-            if key == "general.architecture" { arch = v } else { name = v }
+            match key.as_str() {
+                "general.architecture" => arch = v,
+                "general.type" => kind = v,
+                _ => name = v,
+            }
             if !arch.is_empty() && !name.is_empty() {
                 break;
             }
@@ -131,7 +137,7 @@ pub fn probe(path: &Path) -> Option<ModelInfo> {
         found.into_iter().next()
     });
     let bytes = bytes + other_shards(path).iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum::<u64>();
-    Some(ModelInfo { path: path.to_path_buf(), arch, name, mmproj, bytes })
+    Some(ModelInfo { path: path.to_path_buf(), arch, name, mmproj, bytes, adapter: kind == "adapter" })
 }
 
 /// `name-00002-of-00003.gguf` -> (2, 3): the place of a file in a model that is split into several
@@ -185,10 +191,100 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<ModelInfo> {
                 continue;
             }
             if let Some(m) = probe(&p) {
-                out.push(m);
+                if !m.adapter {
+                    out.push(m);
+                }
             }
         }
     }
+    out
+}
+
+/// The name an adapter is listed under: its file name, or for the trainer's `adapter.gguf` the two folders above it
+/// (`35b-swift-q4-steps/checkpoint-250`), which is what tells one training step from another.
+pub fn lora_label(p: &Path) -> String {
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    if stem != "adapter" {
+        return stem;
+    }
+    let parts: Vec<String> = p.parent().into_iter().flat_map(|d| d.components().rev().take(2).map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>()).collect();
+    match parts.as_slice() {
+        [a, b] => format!("{b}/{a}"),
+        [a] => a.clone(),
+        _ => stem,
+    }
+}
+
+/// Whether `lora` can be loaded with `model`: an adapter GGUF made for the model's architecture, and an engine that runs
+/// adapters (Strata's Qwen4 engine; the others have no LoRA support).
+pub fn check_lora(lora: &Path, model: &ModelInfo) -> Result<(), String> {
+    let info = probe(lora).ok_or_else(|| format!("{} is not a readable GGUF file.", lora.display()))?;
+    if !info.adapter {
+        return Err(format!("{} is not a LoRA adapter (a GGUF with general.type = adapter).", lora_label(lora)));
+    }
+    if model.arch != QWEN4 {
+        return Err(format!("Strata loads LoRA adapters on Qwen4 models only; {} is not one. Choose \"none\" for the LoRA in Settings, or pick a Qwen4 model.", model.label()));
+    }
+    if !info.arch.is_empty() && info.arch != model.arch {
+        return Err(format!("The LoRA {} was made for the architecture \"{}\", the model is \"{}\".", lora_label(lora), info.arch, model.arch));
+    }
+    Ok(())
+}
+
+/// every LoRA adapter GGUF in `dirs` or up to three folders below them (a training run keeps one per step:
+/// `run/checkpoint-250/adapter.gguf`); the model files are not read past their header
+pub fn scan_loras(dirs: &[PathBuf]) -> Vec<ModelInfo> {
+    fn walk(d: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        let mut es: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        es.sort();
+        for p in es {
+            if p.is_dir() {
+                if depth < 3 {
+                    walk(&p, depth + 1, out);
+                }
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("gguf")) {
+                // an adapter's file is small next to a model's: skip the big files without opening them
+                if p.metadata().map(|m| m.len() < (4u64 << 30)).unwrap_or(false) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    let mut files = vec![];
+    for d in dirs {
+        walk(d, 0, &mut files);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut found: Vec<ModelInfo> = files.into_iter().filter(|p| seen.insert(p.clone())).filter_map(|p| probe(&p)).filter(|m| m.adapter).collect();
+    // checkpoint-50 before checkpoint-100: numbers inside a name count as numbers
+    found.sort_by_cached_key(|m| natural_key(&lora_label(&m.path)));
+    found
+}
+
+fn natural_key(s: &str) -> Vec<(String, u64)> {
+    let mut out = vec![];
+    let (mut text, mut num, mut in_num) = (String::new(), 0u64, false);
+    for c in s.chars() {
+        if let Some(d) = c.to_digit(10) {
+            if !in_num {
+                out.push((std::mem::take(&mut text), 0));
+                num = 0;
+                in_num = true;
+            }
+            num = num.saturating_mul(10).saturating_add(d as u64);
+        } else {
+            if in_num {
+                out.last_mut().unwrap().1 = num;
+                in_num = false;
+            }
+            text.push(c);
+        }
+    }
+    if in_num {
+        out.last_mut().unwrap().1 = num;
+    }
+    out.push((text, 0));
     out
 }
 
@@ -202,6 +298,40 @@ mod shard_tests {
         assert_eq!(shard_of("Model-00002-of-00006.GGUF"), Some((2, 6)));
         assert_eq!(shard_of("Qwen3.5-4B-UD-Q8_K_XL.gguf"), None);
         assert_eq!(shard_of("mmproj-BF16.gguf"), None);
+    }
+
+    fn head(kv: &[(&str, &str)]) -> Vec<u8> {
+        let mut h = b"GGUF".to_vec();
+        h.extend(3u32.to_le_bytes());
+        h.extend(0u64.to_le_bytes());
+        h.extend((kv.len() as u64).to_le_bytes());
+        for (k, v) in kv {
+            h.extend((k.len() as u64).to_le_bytes());
+            h.extend(k.as_bytes());
+            h.extend(8u32.to_le_bytes());
+            h.extend((v.len() as u64).to_le_bytes());
+            h.extend(v.as_bytes());
+        }
+        h
+    }
+
+    #[test]
+    fn adapters_are_listed_as_loras_and_never_as_models() {
+        let d = std::env::temp_dir().join(format!("air-loras-{}", std::process::id()));
+        let step = d.join("run-a/checkpoint-250");
+        std::fs::create_dir_all(&step).unwrap();
+        std::fs::write(step.join("adapter.gguf"), head(&[("general.type", "adapter"), ("general.architecture", "qwen4exp")])).unwrap();
+        std::fs::write(d.join("run-a/model.gguf"), head(&[("general.architecture", "qwen4exp"), ("general.name", "M")])).unwrap();
+        std::fs::write(d.join("mine.gguf"), head(&[("general.type", "adapter"), ("general.architecture", "gemma4")])).unwrap();
+        let loras = scan_loras(&[d.clone()]);
+        let labels: Vec<String> = loras.iter().map(|m| lora_label(&m.path)).collect();
+        assert_eq!(labels.len(), 2, "{labels:?}");
+        assert!(labels.contains(&"run-a/checkpoint-250".to_string()) && labels.contains(&"mine".to_string()), "{labels:?}");
+        assert!(loras.iter().any(|m| m.arch == "gemma4"));
+        // the same folder searched for models: only the model
+        let models = scan(&[d.join("run-a")]);
+        assert_eq!(models.len(), 1, "{models:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

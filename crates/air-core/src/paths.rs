@@ -30,6 +30,10 @@ impl Paths {
     pub fn models(&self) -> PathBuf {
         self.root.join("models")
     }
+    /// LoRA adapters the user drops here are listed beside the ones in the folders of the settings
+    pub fn loras(&self) -> PathBuf {
+        self.root.join("loras")
+    }
     pub fn whisper(&self) -> PathBuf {
         self.root.join("whisper")
     }
@@ -50,7 +54,7 @@ impl Paths {
         self.state().join("history.json")
     }
     pub fn ensure(&self) -> std::io::Result<()> {
-        for d in [self.root.clone(), self.models(), self.whisper(), self.screenshots(), self.strata(), self.logs(), self.state()] {
+        for d in [self.root.clone(), self.models(), self.loras(), self.whisper(), self.screenshots(), self.strata(), self.logs(), self.state()] {
             std::fs::create_dir_all(d)?;
         }
         Ok(())
