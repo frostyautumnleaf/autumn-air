@@ -70,7 +70,41 @@ pub struct StrataCfg {
     pub context: u32,
     /// KV cache type: fp8 (default), fp16, fp4
     pub kv: String,
-    pub gpu: u32,
+    /// which graphics cards Strata uses: a number (one card), a list (`[0, 1]`, split over them), `"all"` (every
+    /// card it can use) or `"auto"` (the default: card 0 in the desktop program, every usable card in server mode)
+    pub gpu: Gpus,
+    /// set by `--server`: nobody sits at this PC, so "auto" means every card
+    #[serde(skip)]
+    pub headless: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Gpus {
+    One(u32),
+    Many(Vec<u32>),
+    /// "auto" or "all"
+    Word(String),
+}
+
+impl Gpus {
+    pub fn auto() -> Gpus {
+        Gpus::Word("auto".into())
+    }
+
+    /// what `--gpus` takes: `all`, `auto`, `1` or `0,1,2`
+    pub fn parse(text: &str) -> Result<Gpus, String> {
+        let t = text.trim().to_ascii_lowercase();
+        if t == "all" || t == "auto" {
+            return Ok(Gpus::Word(t));
+        }
+        let v: Result<Vec<u32>, _> = t.split(',').map(|n| n.trim().parse::<u32>()).collect();
+        match v {
+            Ok(v) if v.len() == 1 => Ok(Gpus::One(v[0])),
+            Ok(v) if !v.is_empty() => Ok(Gpus::Many(v)),
+            _ => Err(format!("\"{text}\": use all, auto, a card number, or card numbers like 0,1,2")),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -130,7 +164,7 @@ impl Default for VideoCfg {
 }
 impl Default for StrataCfg {
     fn default() -> Self {
-        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: 0 }
+        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: Gpus::auto(), headless: false }
     }
 }
 impl Default for SpeechCfg {

@@ -3,7 +3,7 @@
 //! Autumn Air writes a run config for the chosen model (and the tokenizer pack Strata needs) into its
 //! own config folder, starts `strata serve` on a local port and talks OpenAI chat to it. The backend
 //! is the only one used; nothing here knows llama.cpp.
-use crate::config::StrataCfg;
+use crate::config::{Gpus, StrataCfg};
 use crate::gguf::ModelInfo;
 use crate::paths::Paths;
 use serde_json::{Value, json};
@@ -61,6 +61,46 @@ pub fn locate(cfg: &StrataCfg, paths: &Paths) -> Result<Install, String> {
     Ok(Install { root, bin, engine, vision, python })
 }
 
+/// A graphics card Strata could use, as `nvidia-smi` numbers it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub index: u32,
+    pub name: String,
+    pub mib: u32,
+    pub cc: f32,
+}
+
+/// The NVIDIA cards of this PC (empty without `nvidia-smi`).
+pub fn cards() -> Vec<Card> {
+    let Ok(out) = Command::new("nvidia-smi").args(["--query-gpu=index,name,memory.total,compute_cap", "--format=csv,noheader,nounits"]).stderr(Stdio::null()).output() else {
+        return vec![];
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(',').map(str::trim).collect();
+            Some(Card { index: f.first()?.parse().ok()?, name: f.get(1)?.to_string(), mib: f.get(2)?.parse().ok()?, cc: f.get(3)?.parse().ok()? })
+        })
+        .collect()
+}
+
+/// The cards Strata puts the model on: the ones that were named, or for "all" (and "auto" in server mode) the cards
+/// it can run on: compute capability 7.5 or more and at least 8 GB of memory (docs/MULTI_GPU.md of
+/// strata-autumn-edition). Without `nvidia-smi` it is card 0 and Strata finds out.
+pub fn pick_cards(sel: &Gpus, headless: bool, all: &[Card]) -> Vec<u32> {
+    let every = match sel {
+        Gpus::One(n) => return vec![*n],
+        Gpus::Many(v) if !v.is_empty() => return v.clone(),
+        Gpus::Many(_) => false,
+        Gpus::Word(w) => w == "all" || (headless && w == "auto"),
+    };
+    if !every {
+        return vec![0];
+    }
+    let usable: Vec<u32> = all.iter().filter(|c| c.cc >= 7.5 && c.mib >= 8000).map(|c| c.index).collect();
+    if usable.is_empty() { vec![0] } else { usable }
+}
+
 /// the tokenizer pack and the run config of `model`; returns the run config's path
 pub fn prepare(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths) -> Result<(PathBuf, String), String> {
     let stem = model.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "model".into());
@@ -81,19 +121,25 @@ pub fn prepare(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths)
     }
     let mmproj = model.mmproj.clone().ok_or("this model has no vision file (mmproj*.gguf) next to it: Autumn Air needs a model that reads video")?;
     let name = format!("autumn-air-{safe}").to_lowercase();
-    let run = json!({
+    let cards = pick_cards(&cfg.gpu, cfg.headless, &if matches!(cfg.gpu, Gpus::Many(_) | Gpus::One(_)) { vec![] } else { cards() });
+    log::info!("graphics cards for Strata: {}{}", cards.iter().map(u32::to_string).collect::<Vec<_>>().join(", "), if cards.len() > 1 { " (the model is split over them)" } else { "" });
+    let mut run = json!({
         "exe": ins.engine,
         "args": ["--native", model.path, "--max-context", cfg.context.to_string(), "--prefill", "auto", "--kv", cfg.kv, "--vision"],
         "cwd": ins.root,
         "tokenizer": pack,
         "model_name": name,
         "arch": model.arch,
-        "gpu": cfg.gpu,
+        "gpu": if cards.len() == 1 { json!(cards[0]) } else { json!(cards) },
         "gpus_asked": true,
         "host": "127.0.0.1",
         "open_browser": false,
         "vision": {"exe": ins.vision, "mmproj": mmproj, "model": model.path, "gpu": true}
     });
+    if cards.len() > 1 {
+        // one layer range per card, placed by each card's free memory
+        run["layer_split"] = json!("auto");
+    }
     let dir = paths.strata().join("run");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join(format!("{safe}.json"));
@@ -195,5 +241,44 @@ impl Client {
             return Err(ChatError::Server(status, body.chars().take(400).collect()));
         }
         serde_json::from_str(&body).map_err(|e| ChatError::Transport(format!("not JSON: {e}")))
+    }
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::*;
+
+    fn card(i: u32, mib: u32, cc: f32) -> Card {
+        Card { index: i, name: format!("gpu{i}"), mib, cc }
+    }
+
+    #[test]
+    fn cards_are_picked() {
+        let three = [card(0, 12288, 8.6), card(1, 12288, 8.6), card(2, 12288, 8.6)];
+        let mixed = [card(0, 16303, 12.0), card(1, 4096, 8.6), card(2, 11000, 6.1), card(3, 12288, 8.6)];
+        // the desktop program keeps to card 0 unless told; a server uses every usable card
+        assert_eq!(pick_cards(&Gpus::auto(), false, &three), vec![0]);
+        assert_eq!(pick_cards(&Gpus::auto(), true, &three), vec![0, 1, 2]);
+        assert_eq!(pick_cards(&Gpus::Word("all".into()), false, &three), vec![0, 1, 2]);
+        // too small (4 GB) or too old (Pascal) cards are left out
+        assert_eq!(pick_cards(&Gpus::auto(), true, &mixed), vec![0, 3]);
+        // named cards are taken as they are, in the order given
+        assert_eq!(pick_cards(&Gpus::One(2), true, &three), vec![2]);
+        assert_eq!(pick_cards(&Gpus::Many(vec![2, 0]), true, &three), vec![2, 0]);
+        // nothing known: card 0, Strata finds out
+        assert_eq!(pick_cards(&Gpus::auto(), true, &[]), vec![0]);
+    }
+
+    #[test]
+    fn gpu_setting_forms() {
+        let t = |s: &str| toml::from_str::<crate::config::Config>(s).unwrap().strata.gpu;
+        assert_eq!(t(""), Gpus::auto());
+        assert_eq!(t("[strata]\ngpu = 1"), Gpus::One(1));
+        assert_eq!(t("[strata]\ngpu = [0, 2]"), Gpus::Many(vec![0, 2]));
+        assert_eq!(t("[strata]\ngpu = \"all\""), Gpus::Word("all".into()));
+        assert_eq!(Gpus::parse("0, 1,2").unwrap(), Gpus::Many(vec![0, 1, 2]));
+        assert_eq!(Gpus::parse("3").unwrap(), Gpus::One(3));
+        assert_eq!(Gpus::parse("ALL").unwrap(), Gpus::Word("all".into()));
+        assert!(Gpus::parse("0,x").is_err() && Gpus::parse("").is_err());
     }
 }

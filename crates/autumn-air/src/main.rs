@@ -24,6 +24,8 @@ pub struct Opts {
     /// no window: share this PC's model with the local network
     pub server: bool,
     pub port: Option<u16>,
+    /// the graphics cards for Strata (`all`, `0,1`, ...); the settings say otherwise
+    pub gpus: Option<air_core::config::Gpus>,
 }
 
 const HELP: &str = "Autumn Air - an AI companion for the desktop
@@ -38,6 +40,7 @@ usage: autumn-air [options]
   --home DIR           use DIR as the Autumn Air folder (default: the config folder of the system, in autumn_air)
   --backend URL        use a Strata server that is already running instead of starting one
   --server             no window: run the model of this PC for other PCs on the local network (they press Connect)
+  --gpus LIST          the graphics cards for the model: all, or numbers like 0,1 (with --server the default is every usable card, split with Strata's layer split)
   --port N             with --server: the port to listen on (default 18766)
   --speech-wav FILE    play a WAV file as the microphone (testing)
   --version, --help
@@ -75,6 +78,7 @@ fn parse() -> Result<Opts, String> {
             "--no-speech" => o.no_speech = true,
             "--no-input" => o.no_input = true,
             "--server" => o.server = true,
+            "--gpus" => o.gpus = Some(air_core::config::Gpus::parse(&val("--gpus")?)?),
             "--port" => o.port = Some(val("--port")?.parse().map_err(|_| "--port needs a number".to_string())?),
             "--model" => o.model = Some(val("--model")?.into()),
             "--monitor" => o.monitor = Some(val("--monitor")?),

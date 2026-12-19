@@ -280,6 +280,11 @@ pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static Atomic
     if let Some(m) = &opts.model {
         cfg.model.path = Some(m.clone());
     }
+    // nobody sits at this PC: every card that Strata can use is used, unless the settings or --gpus name some
+    cfg.strata.headless = true;
+    if let Some(g) = &opts.gpus {
+        cfg.strata.gpu = g.clone();
+    }
     let port = opts.port.unwrap_or(DEFAULT_PORT);
     let model = if opts.backend.is_some() { None } else { Some(choose_model(&cfg, &paths)?) };
     if opts.backend.is_none() {
