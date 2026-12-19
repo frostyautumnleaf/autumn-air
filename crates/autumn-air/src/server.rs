@@ -287,6 +287,9 @@ pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static Atomic
     }
     let port = opts.port.unwrap_or(DEFAULT_PORT);
     let model = if opts.backend.is_some() { None } else { Some(choose_model(&cfg, &paths)?) };
+    if let Some(m) = &model {
+        cfg.strata.qwen4 = m.arch == air_core::gguf::QWEN4;
+    }
     if opts.backend.is_none() {
         ensure_strata(&cfg, &paths, signalled)?;
     }

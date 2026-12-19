@@ -15,7 +15,10 @@ pub struct ModelInfo {
 }
 
 /// architectures Strata's Qwen3.5 / Qwen3.6 engine runs (video reading needs a projector next to the file)
-pub const AGENT_ARCHS: &[&str] = &["qwen35", "qwen35moe"];
+pub const AGENT_ARCHS: &[&str] = &["qwen35", "qwen35moe", QWEN4];
+
+/// Qwen4-35B-A3B: Strata runs it on its own engine build (the `q4_lite` shape), with a pack made from the files
+pub const QWEN4: &str = "qwen4exp";
 
 impl ModelInfo {
     pub fn usable(&self) -> bool {
@@ -122,7 +125,33 @@ pub fn probe(path: &Path) -> Option<ModelInfo> {
         found.sort();
         found.into_iter().next()
     });
+    let bytes = bytes + other_shards(path).iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum::<u64>();
     Some(ModelInfo { path: path.to_path_buf(), arch, name, mmproj, bytes })
+}
+
+/// `name-00002-of-00003.gguf` -> (2, 3): the place of a file in a model that is split into several
+pub fn shard_of(file_name: &str) -> Option<(u32, u32)> {
+    let stem = file_name.to_lowercase();
+    let stem = stem.strip_suffix(".gguf")?;
+    let (head, of) = stem.rsplit_once("-of-")?;
+    let (_, n) = head.rsplit_once('-')?;
+    Some((n.parse().ok()?, of.parse().ok()?))
+}
+
+/// the other files of a model split into shards, when `first` is its first one
+fn other_shards(first: &Path) -> Vec<PathBuf> {
+    let name = first.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let Some((1, total)) = shard_of(&name) else { return vec![] };
+    let Some(dir) = first.parent() else { return vec![] };
+    (2..=total)
+        .filter_map(|i| {
+            // the same name with the first shard's number replaced
+            let from = format!("-{:05}-of-{:05}", 1, total);
+            let to = format!("-{:05}-of-{:05}", i, total);
+            let p = dir.join(name.replacen(&from, &to, 1));
+            p.exists().then_some(p)
+        })
+        .collect()
 }
 
 /// every GGUF (not a projector) directly in `dirs` or one level below them
@@ -146,7 +175,8 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<ModelInfo> {
         files.sort();
         for p in files {
             let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-            if !n.ends_with(".gguf") || n.starts_with("mmproj") || !seen.insert(p.clone()) {
+            // not a projector, not the draft sidecar, not the second half of a model in two files
+            if !n.ends_with(".gguf") || n.starts_with("mmproj") || n.starts_with("mtp-") || shard_of(&n).is_some_and(|(i, _)| i != 1) || !seen.insert(p.clone()) {
                 continue;
             }
             if let Some(m) = probe(&p) {
@@ -155,4 +185,45 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<ModelInfo> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod shard_tests {
+    use super::*;
+
+    #[test]
+    fn shards() {
+        assert_eq!(shard_of("Swift-Qwen4-35B-A3B-Q8_K_XL-00001-of-00002.gguf"), Some((1, 2)));
+        assert_eq!(shard_of("Model-00002-of-00006.GGUF"), Some((2, 6)));
+        assert_eq!(shard_of("Qwen3.5-4B-UD-Q8_K_XL.gguf"), None);
+        assert_eq!(shard_of("mmproj-BF16.gguf"), None);
+    }
+
+    #[test]
+    fn a_split_model_is_listed_once_with_its_whole_size() {
+        let d = std::env::temp_dir().join(format!("air-shards-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // a minimal GGUF head: magic, version, 0 tensors, 1 key: general.architecture = qwen4exp
+        let mut head = b"GGUF".to_vec();
+        head.extend(3u32.to_le_bytes());
+        head.extend(0u64.to_le_bytes());
+        head.extend(1u64.to_le_bytes());
+        let key = b"general.architecture";
+        head.extend((key.len() as u64).to_le_bytes());
+        head.extend(key);
+        head.extend(8u32.to_le_bytes());
+        head.extend(8u64.to_le_bytes());
+        head.extend(b"qwen4exp");
+        let mut f1 = head.clone();
+        f1.extend(vec![0u8; 1000]);
+        std::fs::write(d.join("M-00001-of-00002.gguf"), &f1).unwrap();
+        std::fs::write(d.join("M-00002-of-00002.gguf"), vec![0u8; 500]).unwrap();
+        std::fs::write(d.join("mmproj-BF16.gguf"), &head).unwrap();
+        std::fs::write(d.join("mtp-M-Q8_0.gguf"), &head).unwrap();
+        let found = scan(&[d.clone()]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].usable());
+        assert_eq!(found[0].bytes, f1.len() as u64 + 500);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

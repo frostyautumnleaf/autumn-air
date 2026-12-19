@@ -451,9 +451,29 @@ impl Job {
         let mut c = Command::new(&cmake);
         c.arg("--build").arg(&eng).args(["--target", "strata", "-j", &jobs]);
         self.cmake_env(&mut c, &env_path, &tools.nvcc);
-        self.run("compiling the engine", c, WEIGHTS[2].1)?;
+        // Qwen4 has an engine of its own: the same sources compiled for its shape, in a second folder
+        let share = if self.cfg.qwen4 { WEIGHTS[2].1 / 2.0 } else { WEIGHTS[2].1 };
+        self.run("compiling the engine", c, share)?;
         if !eng.join("strata").exists() {
             return Err("the engine build finished but build/strata is not there; see logs/strata-setup.log".into());
+        }
+        if self.cfg.qwen4 {
+            self.say("compiling the engine for Qwen4");
+            let q4 = root.join("build-q4lite");
+            if !q4.join("CMakeCache.txt").exists() {
+                let mut c = Command::new(&cmake);
+                c.arg("-S").arg(root.join("engine")).arg("-B").arg(&q4).args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_NATIVE_EXPERTS=ON", "-DSTRATA_BUILD_TESTS=OFF", "-DSTRATA_GEOMETRY=q4_lite"])
+                    .arg(format!("-DCMAKE_CUDA_ARCHITECTURES={arch}"));
+                self.cmake_env(&mut c, &env_path, &tools.nvcc);
+                self.run("setting up the Qwen4 engine build", c, 0.0)?;
+            }
+            let mut c = Command::new(&cmake);
+            c.arg("--build").arg(&q4).args(["--target", "strata", "-j", &jobs]);
+            self.cmake_env(&mut c, &env_path, &tools.nvcc);
+            self.run("compiling the Qwen4 engine", c, share)?;
+            if !q4.join("strata").exists() {
+                return Err("the Qwen4 engine build finished but build-q4lite/strata is not there; see logs/strata-setup.log".into());
+            }
         }
         self.finish_step(WEIGHTS[2].1);
 
@@ -542,7 +562,7 @@ fn is_pending(paths: &Paths, root: &Path) -> bool {
 
 /// built = the engine and the video reader exist and no compile was left half done
 fn is_built(cfg: &StrataCfg, paths: &Paths, root: Option<&Path>) -> bool {
-    root.is_some_and(|r| !is_pending(paths, r)) && strata::locate(cfg, paths).is_ok()
+    root.is_some_and(|r| !is_pending(paths, r)) && strata::locate(cfg, paths).is_ok_and(|i| !cfg.qwen4 || i.engine_q4.is_some())
 }
 
 /// `ecc1fdc, 2026-12-18` for a git checkout, empty for anything else

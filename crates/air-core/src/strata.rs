@@ -18,6 +18,13 @@ pub struct Install {
     pub engine: PathBuf,
     pub vision: PathBuf,
     pub python: PathBuf,
+    /// the engine built for Qwen4 (`build-q4lite/strata`), when it is built
+    pub engine_q4: Option<PathBuf>,
+}
+
+/// where the engine for Qwen4-35B-A3B is built to
+pub fn q4_engine(root: &Path) -> PathBuf {
+    root.join("build-q4lite/strata")
 }
 
 fn first_existing(c: &[PathBuf]) -> Option<PathBuf> {
@@ -58,7 +65,8 @@ pub fn locate(cfg: &StrataCfg, paths: &Paths) -> Result<Install, String> {
     let python = cfg.python.clone().filter(|p| p.exists()).or_else(|| {
         first_existing(&[root.join("terminal/.venv/bin/python"), home.join(".local/share/strata/terminal/current/python/bin/python3"), root.join("terminal/python/bin/python3"), PathBuf::from("/usr/bin/python3")])
     }).ok_or("no Python found for Strata's terminal: set [strata] python")?;
-    Ok(Install { root, bin, engine, vision, python })
+    let engine_q4 = Some(q4_engine(&root)).filter(|p| p.exists());
+    Ok(Install { root, bin, engine, vision, python, engine_q4 })
 }
 
 /// A graphics card Strata could use, as `nvidia-smi` numbers it.
@@ -103,6 +111,9 @@ pub fn pick_cards(sel: &Gpus, headless: bool, all: &[Card]) -> Vec<u32> {
 
 /// the tokenizer pack and the run config of `model`; returns the run config's path
 pub fn prepare(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths) -> Result<(PathBuf, String), String> {
+    if model.arch == crate::gguf::QWEN4 {
+        return prepare_qwen4(cfg, ins, model, paths);
+    }
     let stem = model.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "model".into());
     let safe: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
     let pack_root = paths.strata().join("packs").join(&safe);
@@ -138,6 +149,74 @@ pub fn prepare(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths)
     });
     if cards.len() > 1 {
         // one layer range per card, placed by each card's free memory
+        run["layer_split"] = json!("auto");
+    }
+    let dir = paths.strata().join("run");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join(format!("{safe}.json"));
+    std::fs::write(&file, serde_json::to_string_pretty(&run).unwrap()).map_err(|e| e.to_string())?;
+    Ok((file, name))
+}
+
+fn safe_name(model: &ModelInfo) -> String {
+    let stem = model.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "model".into());
+    stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect()
+}
+
+/// Run one of Strata's Python tools; its last line of complaint becomes the error.
+fn tool(ins: &Install, paths: &Paths, what: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
+    let out = Command::new(&ins.python)
+        .arg("-I")
+        .args(args)
+        .env("STRATA_HOME", paths.strata().join("home"))
+        .current_dir(&ins.root)
+        .output()
+        .map_err(|e| format!("could not run {what}: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!("{what} failed: {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("").trim()))
+}
+
+/// Qwen4-35B-A3B: its own engine, a pack (a small index made beside the model files, about 0.8 GB) and a uniform
+/// expert profile, all as strata-autumn-edition's README describes. The pack and the profile are made once per model.
+fn prepare_qwen4(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths) -> Result<(PathBuf, String), String> {
+    let engine = ins.engine_q4.clone().ok_or("Qwen4 runs on its own engine build, which is not built yet. Open Settings > Backend and press Install (or Update) to build it.")?;
+    let safe = safe_name(model);
+    let root = paths.strata().join("packs").join(&safe);
+    let (pack, profile) = (root.join("pack"), root.join("expert-profile.bin"));
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    if !pack.join("index.txt").exists() {
+        log::info!("making the Strata pack of {safe} (a small index beside the model files)");
+        let part = root.join("pack.part");
+        let _ = std::fs::remove_dir_all(&part);
+        tool(ins, paths, "the Qwen4 pack tool", &["terminal/tools/iq_pack.py".as_ref(), "--gguf".as_ref(), model.path.as_os_str(), "--out".as_ref(), part.as_os_str(), "--compat-bf16".as_ref()])?;
+        std::fs::rename(&part, &pack).map_err(|e| format!("could not put the pack in place: {e}"))?;
+    }
+    if !profile.exists() {
+        let code = format!("import sys; sys.path.insert(0, {:?}); from strata_control import qwen4_family as q; q.write_uniform_profile(sys.argv[1])", ins.root.join("terminal"));
+        tool(ins, paths, "the expert profile tool", &["-c".as_ref(), code.as_ref(), profile.as_os_str()])?;
+    }
+    let mmproj = model.mmproj.clone().ok_or("this model has no vision file (mmproj*.gguf) next to it: Autumn Air needs a model that reads video")?;
+    let name = format!("autumn-air-{safe}").to_lowercase();
+    let cards = pick_cards(&cfg.gpu, cfg.headless, &if matches!(cfg.gpu, Gpus::Many(_) | Gpus::One(_)) { vec![] } else { cards() });
+    log::info!("graphics cards for Strata: {}{}", cards.iter().map(u32::to_string).collect::<Vec<_>>().join(", "), if cards.len() > 1 { " (the model is split over them)" } else { "" });
+    let mut run = json!({
+        "exe": engine,
+        "arch": "qwen4exp_q4_lite",
+        "model_name": name,
+        "tokenizer": pack.join("tokenizer"),
+        "args": ["--pack", pack, "--native", model.path, "--expert-profile", profile, "--expert-cache", "auto", "--prefill", "2048",
+                 "--max-context", cfg.context.to_string(), "--kv", cfg.kv, "--spec", "2", "--vram-reserve-mib", "512", "--vision"],
+        "cwd": ins.root,
+        "env": {"STRATA_NO_ARENA_THP": "1"},
+        "gpu": if cards.len() == 1 { json!(cards[0]) } else { json!(cards) },
+        "gpus_asked": true,
+        "host": "127.0.0.1",
+        "open_browser": false,
+        "vision": {"exe": ins.vision, "mmproj": mmproj, "model": model.path, "gpu": true}
+    });
+    if cards.len() > 1 {
         run["layer_split"] = json!("auto");
     }
     let dir = paths.strata().join("run");

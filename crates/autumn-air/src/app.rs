@@ -177,6 +177,13 @@ impl App {
         })
     }
 
+    /// Strata needs one more build (its Qwen4 engine) when the chosen model is a Qwen4
+    fn sync_qwen4(&mut self) {
+        let arch = self.cfg.model.path.as_ref().and_then(|p| self.ui.choices.models.iter().find(|m| &m.path == p).cloned().or_else(|| gguf::probe(p))).map(|m| m.arch);
+        self.cfg.strata.qwen4 = arch.as_deref() == Some(gguf::QWEN4);
+        self.setup.refresh(&self.cfg.strata);
+    }
+
     fn pick_model(&mut self) -> Result<ModelInfo, String> {
         let path = self.cfg.model.path.clone().ok_or("No model is chosen: open Settings and pick one, or put a Qwen3.5 GGUF with its mmproj in the models folder of the Autumn Air folder.")?;
         let info = self.ui.choices.models.iter().find(|m| m.path == path).cloned().or_else(|| gguf::probe(&path)).ok_or_else(|| format!("{} is not a readable GGUF model.", path.display()))?;
@@ -194,6 +201,7 @@ impl App {
             self.ui.screen = Screen::Error("strata-autumn-edition is being installed or updated. Wait until it is finished: Settings shows how far it is.".into());
             return;
         }
+        self.sync_qwen4();
         let model = match self.pick_model() {
             Ok(m) => m,
             Err(e) => {
@@ -449,7 +457,10 @@ impl App {
                 self.rescan();
                 self.setup.refresh(&self.cfg.strata);
             }
-            UiEvent::Strata(op) => self.setup.start(op, &self.cfg.strata, false),
+            UiEvent::Strata(op) => {
+                self.sync_qwen4();
+                self.setup.start(op, &self.cfg.strata, false)
+            }
             UiEvent::Rescan(c) => {
                 let mut c = *c;
                 c.model.path = c.model.path.take();
