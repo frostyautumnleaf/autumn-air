@@ -73,6 +73,9 @@ pub struct StrataCfg {
     /// which graphics cards Strata uses: a number (one card), a list (`[0, 1]`, split over them), `"all"` (every
     /// card it can use) or `"auto"` (the default: card 0 in the desktop program, every usable card in server mode)
     pub gpu: Gpus,
+    /// how many prompt tokens the engine reads at a time: `auto` or a number (2048, 4096, 8192). Bigger is faster
+    /// when the model's experts do not all fit on the cards (they are streamed once per chunk) and costs memory
+    pub prefill: String,
     /// set by `--server`: nobody sits at this PC, so "auto" means every card
     #[serde(skip)]
     pub headless: bool,
@@ -167,7 +170,7 @@ impl Default for VideoCfg {
 }
 impl Default for StrataCfg {
     fn default() -> Self {
-        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: Gpus::auto(), headless: false, qwen4: false }
+        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: Gpus::auto(), prefill: "auto".into(), headless: false, qwen4: false }
     }
 }
 impl Default for SpeechCfg {

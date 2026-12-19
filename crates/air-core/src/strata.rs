@@ -136,7 +136,7 @@ pub fn prepare(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths)
     log::info!("graphics cards for Strata: {}{}", cards.iter().map(u32::to_string).collect::<Vec<_>>().join(", "), if cards.len() > 1 { " (the model is split over them)" } else { "" });
     let mut run = json!({
         "exe": ins.engine,
-        "args": ["--native", model.path, "--max-context", cfg.context.to_string(), "--prefill", "auto", "--kv", cfg.kv, "--vision"],
+        "args": ["--native", model.path, "--max-context", cfg.context.to_string(), "--prefill", cfg.prefill, "--kv", cfg.kv, "--vision"],
         "cwd": ins.root,
         "tokenizer": pack,
         "model_name": name,
@@ -206,7 +206,7 @@ fn prepare_qwen4(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
         "arch": "qwen4exp_q4_lite",
         "model_name": name,
         "tokenizer": pack.join("tokenizer"),
-        "args": ["--pack", pack, "--native", model.path, "--expert-profile", profile, "--expert-cache", "auto", "--prefill", "2048",
+        "args": ["--pack", pack, "--native", model.path, "--expert-profile", profile, "--expert-cache", "auto", "--prefill", cfg.prefill,
                  "--max-context", cfg.context.to_string(), "--kv", cfg.kv, "--spec", "2", "--vram-reserve-mib", "512", "--vision"],
         "cwd": ins.root,
         "env": {"STRATA_NO_ARENA_THP": "1"},
