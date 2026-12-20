@@ -753,9 +753,12 @@ impl Frontend for App {
         if self.signalled.load(Ordering::Relaxed) {
             self.quit = true;
         }
-        if self.opts.auto_start && !self.auto_started && self.mon.known {
+        if (self.opts.auto_start || self.opts.connect.is_some()) && !self.auto_started && self.mon.known {
             self.auto_started = true;
-            self.start();
+            match self.opts.connect.clone() {
+                Some(address) => self.connect(address),
+                None => self.start(),
+            }
         }
         self.poll_launch();
         let mut cancel_all = false;

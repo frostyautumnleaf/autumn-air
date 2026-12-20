@@ -18,6 +18,8 @@ use std::sync::atomic::AtomicBool;
 pub struct Opts {
     /// start the backend at once instead of waiting for the Start button
     pub auto_start: bool,
+    /// connect to this server (`host` or `host:port`) at once instead of waiting for the menu (testing)
+    pub connect: Option<String>,
     pub model: Option<PathBuf>,
     pub lora: Option<PathBuf>,
     pub monitor: Option<String>,
@@ -39,6 +41,7 @@ const HELP: &str = "Autumn Air - an AI companion for the desktop
 usage: autumn-air [options]
 
   --auto-start         start the inference backend right away
+  --connect ADDRESS    connect to a server at once (a PC running autumn-air --server)
   --model FILE         use this GGUF model this time
   --lora FILE          load this LoRA adapter (a llama.cpp adapter GGUF) with the model this time (Qwen4 models)
   --monitor NAME       work on this monitor (e.g. DP-1)
@@ -82,6 +85,7 @@ fn parse() -> Result<Opts, String> {
         let mut val = |n: &str| a.next().ok_or(format!("{n} needs a value"));
         match x.as_str() {
             "--auto-start" => o.auto_start = true,
+            "--connect" => o.connect = Some(val("--connect")?),
             "--no-speech" => o.no_speech = true,
             "--no-input" => o.no_input = true,
             "--server" => o.server = true,
