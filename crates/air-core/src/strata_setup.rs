@@ -7,6 +7,10 @@
 //!
 //! Everything runs in a thread of its own. The Settings screen reads a [`Snapshot`] every frame; the full output
 //! of every command goes to `logs/strata-setup.log`.
+//!
+//! The same machinery installs autumn-engine for `autumn-air --server --autumnengine` ([`Setup::autumn_engine`]; what is
+//! particular to that engine is in [`crate::autumn_engine`]).
+use crate::autumn_engine;
 use crate::config::StrataCfg;
 use crate::paths::Paths;
 use crate::strata;
@@ -62,20 +66,100 @@ pub struct Snapshot {
     pub secs: f32,
 }
 
+/// which of the two inference backends an operation is about
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    Strata,
+    Autumn,
+}
+
+impl Engine {
+    pub fn name(self) -> &'static str {
+        match self {
+            Engine::Strata => FOLDER,
+            Engine::Autumn => autumn_engine::FOLDER,
+        }
+    }
+
+    fn repo(self) -> &'static str {
+        match self {
+            Engine::Strata => REPO,
+            Engine::Autumn => autumn_engine::REPO,
+        }
+    }
+
+    /// the log of the installs, in the logs folder
+    pub fn log(self) -> &'static str {
+        match self {
+            Engine::Strata => "strata-setup.log",
+            Engine::Autumn => "autumn-engine-setup.log",
+        }
+    }
+
+    /// the file that says "the compile of this folder did not finish"
+    fn pending(self) -> &'static str {
+        match self {
+            Engine::Strata => "strata_build_pending",
+            Engine::Autumn => "autumn_engine_build_pending",
+        }
+    }
+
+    pub fn root(self, cfg: &StrataCfg, paths: &Paths) -> Option<PathBuf> {
+        match self {
+            Engine::Strata => strata::find_root(cfg, paths),
+            Engine::Autumn => autumn_engine::find_root(paths),
+        }
+    }
+
+    fn built(self, cfg: &StrataCfg, paths: &Paths, root: Option<&Path>) -> bool {
+        match self {
+            Engine::Strata => is_built(cfg, paths, root),
+            Engine::Autumn => root.is_some_and(|r| !self.is_pending(paths, r) && autumn_engine::is_built(r)),
+        }
+    }
+
+    /// The pending file is made before the compile and removed after it, so a cancelled or failed update does not look
+    /// like a finished one.
+    fn set_pending(self, paths: &Paths, root: &Path, on: bool) {
+        let f = paths.state().join(self.pending());
+        if on {
+            let _ = std::fs::create_dir_all(paths.state());
+            let _ = std::fs::write(&f, root.to_string_lossy().as_bytes());
+        } else {
+            let _ = std::fs::remove_file(&f);
+        }
+    }
+
+    fn is_pending(self, paths: &Paths, root: &Path) -> bool {
+        std::fs::read_to_string(paths.state().join(self.pending())).map(|t| Path::new(t.trim()) == root).unwrap_or(false)
+    }
+}
+
 struct Inner {
     snap: Snapshot,
     started: Option<Instant>,
 }
 
 pub struct Setup {
+    engine: Engine,
     paths: Paths,
     inner: Arc<Mutex<Inner>>,
     cancel: Arc<AtomicBool>,
 }
 
 impl Setup {
+    /// the install of strata-autumn-edition
     pub fn new(paths: &Paths, cfg: &StrataCfg) -> Setup {
-        let s = Setup { paths: paths.clone(), inner: Arc::new(Mutex::new(Inner { snap: Snapshot::default(), started: None })), cancel: Arc::new(AtomicBool::new(false)) };
+        Setup::of(Engine::Strata, paths, cfg)
+    }
+
+    /// the install of autumn-engine
+    pub fn autumn_engine(paths: &Paths) -> Setup {
+        Setup::of(Engine::Autumn, paths, &StrataCfg::default())
+    }
+
+    pub fn of(engine: Engine, paths: &Paths, cfg: &StrataCfg) -> Setup {
+        let s = Setup { engine, paths: paths.clone(), inner: Arc::new(Mutex::new(Inner { snap: Snapshot::default(), started: None })), cancel: Arc::new(AtomicBool::new(false)) };
         s.refresh(cfg);
         s
     }
@@ -93,8 +177,8 @@ impl Setup {
         if matches!(i.snap.state, State::Working(_) | State::Checking) {
             return;
         }
-        let root = strata::find_root(cfg, &self.paths);
-        let built = is_built(cfg, &self.paths, root.as_deref());
+        let root = self.engine.root(cfg, &self.paths);
+        let built = self.engine.built(cfg, &self.paths, root.as_deref());
         let same_root = i.snap.root == root;
         i.snap.version = root.as_deref().map(version_of).unwrap_or_default();
         i.snap.root = root.clone();
@@ -135,7 +219,7 @@ impl Setup {
             if matches!(i.snap.state, State::Working(_) | State::Checking) {
                 return;
             }
-            if op == Op::Check && strata::find_root(cfg, &self.paths).is_none() {
+            if op == Op::Check && self.engine.root(cfg, &self.paths).is_none() {
                 return;
             }
             i.snap.state = if op == Op::Check { State::Checking } else { State::Working(op) };
@@ -145,9 +229,9 @@ impl Setup {
             i.started = Some(Instant::now());
         }
         self.cancel.store(false, Ordering::Relaxed);
-        let (paths, inner, cancel, cfg) = (self.paths.clone(), self.inner.clone(), self.cancel.clone(), cfg.clone());
+        let (engine, paths, inner, cancel, cfg) = (self.engine, self.paths.clone(), self.inner.clone(), self.cancel.clone(), cfg.clone());
         let spawned = std::thread::Builder::new().name("strata-setup".into()).spawn(move || {
-            let mut job = Job { paths, cfg, inner: inner.clone(), cancel, log: None, weight_done: 0.0, scale: 1.0 };
+            let mut job = Job { engine, paths, cfg, inner: inner.clone(), cancel, log: None, weight_done: 0.0, scale: 1.0 };
             let result = match op {
                 Op::Check => job.check(),
                 Op::Install => job.install(),
@@ -160,7 +244,7 @@ impl Setup {
             i.snap.step.clear();
             match result {
                 Ok(state) => {
-                    let root = strata::find_root(&job.cfg, &job.paths);
+                    let root = job.root();
                     i.snap.version = root.as_deref().map(version_of).unwrap_or_default();
                     i.snap.root = root;
                     i.snap.state = state;
@@ -170,8 +254,8 @@ impl Setup {
                     let quiet_check = quiet && op == Op::Check;
                     let cancelled = e == CANCELLED;
                     // what is on the disk now decides the plain state; the error is kept for the screen
-                    let root = strata::find_root(&job.cfg, &job.paths);
-                    let built = is_built(&job.cfg, &job.paths, root.as_deref());
+                    let root = job.root();
+                    let built = engine.built(&job.cfg, &job.paths, root.as_deref());
                     i.snap.root = root.clone();
                     i.snap.version = root.as_deref().map(version_of).unwrap_or_default();
                     if cancelled || quiet_check {
@@ -198,7 +282,8 @@ impl Setup {
 
 const CANCELLED: &str = "cancelled";
 
-struct Job {
+pub(crate) struct Job {
+    engine: Engine,
     paths: Paths,
     cfg: StrataCfg,
     inner: Arc<Mutex<Inner>>,
@@ -218,7 +303,7 @@ impl Job {
         self.inner.lock().unwrap().snap.detail = detail.to_string();
     }
 
-    fn step(&mut self, n: usize, of: usize, name: &str) {
+    pub(crate) fn step(&mut self, n: usize, of: usize, name: &str) {
         let mut i = self.inner.lock().unwrap();
         i.snap.step = format!("{n} of {of}: {name}");
         i.snap.progress = (self.weight_done * self.scale).min(1.0);
@@ -231,7 +316,7 @@ impl Job {
     fn open_log(&mut self) {
         if self.log.is_none() {
             let _ = std::fs::create_dir_all(self.paths.logs());
-            self.log = std::fs::OpenOptions::new().create(true).append(true).open(self.paths.logs().join("strata-setup.log")).ok();
+            self.log = std::fs::OpenOptions::new().create(true).append(true).open(self.paths.logs().join(self.engine.log())).ok();
         }
     }
 
@@ -249,7 +334,7 @@ impl Job {
     /// Run a command to the end, keeping the log, showing its last line, and stopping it (and everything it started)
     /// when the user cancels. `share` is how much of the whole operation this command is, for the progress bar: lines
     /// such as `[12/229] ...` of ninja move it. On failure the error is the line that looks most like the reason.
-    fn run(&mut self, what: &str, mut cmd: Command, share: f32) -> Result<(), String> {
+    pub(crate) fn run(&mut self, what: &str, mut cmd: Command, share: f32) -> Result<(), String> {
         self.check_cancel()?;
         self.note(&format!("\n=== {what}\n$ {cmd:?}"));
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
@@ -301,7 +386,7 @@ impl Job {
             return Ok(());
         }
         let why = reason.unwrap_or(last);
-        Err(format!("{what} failed: {}. The whole output is in logs/strata-setup.log.", why.trim()))
+        Err(format!("{what} failed: {}. The whole output is in logs/{}.", why.trim(), self.engine.log()))
     }
 
     fn on_line(&mut self, line: &str, share: f32, reason: &mut Option<String>, last: &mut String) {
@@ -322,7 +407,7 @@ impl Job {
         self.say(&t.chars().take(160).collect::<String>());
     }
 
-    fn finish_step(&mut self, weight: f32) {
+    pub(crate) fn finish_step(&mut self, weight: f32) {
         self.weight_done += weight;
         self.inner.lock().unwrap().snap.progress = (self.weight_done * self.scale).min(1.0);
     }
@@ -330,11 +415,15 @@ impl Job {
     // ---- the operations ----
 
     fn root(&self) -> Option<PathBuf> {
-        strata::find_root(&self.cfg, &self.paths)
+        self.engine.root(&self.cfg, &self.paths)
+    }
+
+    fn not_installed(&self) -> String {
+        format!("{} is not installed", self.engine.name())
     }
 
     fn check(&mut self) -> Result<State, String> {
-        let root = self.root().ok_or("strata-autumn-edition is not installed")?;
+        let root = self.root().ok_or_else(|| self.not_installed())?;
         self.say("asking GitHub for new changes");
         let g = self.git_state(&root)?;
         self.inner.lock().unwrap().snap.version = version_of(&root);
@@ -349,9 +438,12 @@ impl Job {
 
     fn install(&mut self) -> Result<State, String> {
         if !cfg!(target_os = "linux") {
-            return Err("installing strata-autumn-edition from here works on Linux (it needs the CUDA toolkit). On other systems follow docs/SOURCE_INSTALL.md in strata-autumn-edition, then set its folder here.".into());
+            return Err(match self.engine {
+                Engine::Strata => "installing strata-autumn-edition from here works on Linux (it needs the CUDA toolkit). On other systems follow docs/SOURCE_INSTALL.md in strata-autumn-edition, then set its folder here.",
+                Engine::Autumn => "autumn-engine runs on Linux only (it needs the CUDA toolkit)",
+            }.into());
         }
-        let tools = Tools::find()?;
+        let tools = Tools::find(self.engine)?;
         let root = match self.root() {
             Some(r) => r,
             None => self.clone_repo()?,
@@ -361,8 +453,8 @@ impl Job {
     }
 
     fn update(&mut self) -> Result<State, String> {
-        let root = self.root().ok_or("strata-autumn-edition is not installed")?;
-        let tools = Tools::find()?;
+        let root = self.root().ok_or_else(|| self.not_installed())?;
+        let tools = Tools::find(self.engine)?;
         self.say("asking GitHub for new changes");
         let g = self.git_state(&root)?;
         if g.dirty {
@@ -384,18 +476,19 @@ impl Job {
     }
 
     fn clone_repo(&mut self) -> Result<PathBuf, String> {
-        self.step(1, 4, WEIGHTS[0].0);
-        let root = self.paths.root.join(FOLDER);
-        let part = self.paths.root.join(format!("{FOLDER}.part"));
+        let name = self.engine.name();
+        self.step(1, if self.engine == Engine::Strata { 4 } else { 2 }, WEIGHTS[0].0);
+        let root = self.paths.root.join(name);
+        let part = self.paths.root.join(format!("{name}.part"));
         let _ = std::fs::remove_dir_all(&part);
         std::fs::create_dir_all(&self.paths.root).map_err(|e| e.to_string())?;
         if root.exists() {
-            // a folder with that name that is not a Strata checkout: do not touch it
-            return Err(format!("{} exists but is not a strata-autumn-edition folder; move it away and try again", root.display()));
+            // a folder with that name that is something else: do not touch it
+            return Err(format!("{} exists but is not a {name} folder; move it away and try again", root.display()));
         }
         let mut c = Command::new("git");
-        c.args(["clone", "--progress", REPO]).arg(&part);
-        let r = self.run("downloading strata-autumn-edition", c, WEIGHTS[0].1);
+        c.args(["clone", "--progress", self.engine.repo()]).arg(&part);
+        let r = self.run(&format!("downloading {name}"), c, WEIGHTS[0].1);
         if r.is_err() {
             let _ = std::fs::remove_dir_all(&part);
         }
@@ -405,10 +498,27 @@ impl Job {
         Ok(root)
     }
 
+    fn build(&mut self, root: &Path, tools: &Tools, skipped: usize) -> Result<(), String> {
+        self.engine.set_pending(&self.paths, root, true);
+        match self.engine {
+            Engine::Strata => self.build_strata(root, tools, skipped)?,
+            Engine::Autumn => {
+                if skipped > 0 {
+                    self.weight_done = WEIGHTS[0].1;
+                }
+                self.step(skipped + 1, 1 + skipped.min(1), "compiling the engine");
+                autumn_engine::build(self, root, &tools.nvcc)?;
+                self.finish_step(1.0 - WEIGHTS[0].1);
+            }
+        }
+        self.engine.set_pending(&self.paths, root, false);
+        self.inner.lock().unwrap().snap.version = version_of(root);
+        Ok(())
+    }
+
     /// Python packages, then the engine, then the video reader. Every step skips what is already done, so this is
     /// also what an update runs.
-    fn build(&mut self, root: &Path, tools: &Tools, skipped: usize) -> Result<(), String> {
-        set_pending(&self.paths, root, true);
+    fn build_strata(&mut self, root: &Path, tools: &Tools, skipped: usize) -> Result<(), String> {
         let term = root.join("terminal");
         let venv = term.join(".venv");
         let vpy = venv.join("bin/python");
@@ -528,8 +638,6 @@ impl Job {
             return Err("the video reader was built without CUDA (it would read the pictures on the processor); see logs/strata-setup.log".into());
         }
         self.finish_step(WEIGHTS[3].1);
-        set_pending(&self.paths, root, false);
-        self.inner.lock().unwrap().snap.version = version_of(root);
         Ok(())
     }
 
@@ -574,29 +682,9 @@ fn git_out(root: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// A file in the Autumn Air folder that says "the compile of this folder did not finish": it is made before the
-/// compile and removed after it, so a cancelled or failed update does not look like a finished one.
-fn pending_file(paths: &Paths) -> PathBuf {
-    paths.state().join("strata_build_pending")
-}
-
-fn set_pending(paths: &Paths, root: &Path, on: bool) {
-    let f = pending_file(paths);
-    if on {
-        let _ = std::fs::create_dir_all(paths.state());
-        let _ = std::fs::write(&f, root.to_string_lossy().as_bytes());
-    } else {
-        let _ = std::fs::remove_file(&f);
-    }
-}
-
-fn is_pending(paths: &Paths, root: &Path) -> bool {
-    std::fs::read_to_string(pending_file(paths)).map(|t| Path::new(t.trim()) == root).unwrap_or(false)
-}
-
 /// built = the engine and the video reader exist and no compile was left half done
 fn is_built(cfg: &StrataCfg, paths: &Paths, root: Option<&Path>) -> bool {
-    root.is_some_and(|r| !is_pending(paths, r) && vision_on_gpu(r)) && strata::locate(cfg, paths).is_ok_and(|i| (!cfg.qwen4 || i.engine_q4.is_some()) && (!cfg.gemma || i.engine_gemma.is_some()))
+    root.is_some_and(|r| !Engine::Strata.is_pending(paths, r) && vision_on_gpu(r)) && strata::locate(cfg, paths).is_ok_and(|i| (!cfg.qwen4 || i.engine_q4.is_some()) && (!cfg.gemma || i.engine_gemma.is_some()))
 }
 
 /// Whether `build-vision` is the GPU reader: configured with `STRATA_VISION_CUDA=ON` and linked to the CUDA runtime.
@@ -627,12 +715,13 @@ fn pip_works(python: &Path) -> bool {
 
 /// the programs an install needs that the system has to provide (cmake and ninja come from pip)
 struct Tools {
+    /// (Strata's; autumn-engine needs none)
     python: PathBuf,
     nvcc: PathBuf,
 }
 
 impl Tools {
-    fn find() -> Result<Tools, String> {
+    fn find(engine: Engine) -> Result<Tools, String> {
         let mut missing: Vec<&str> = vec![];
         if which("git").is_none() {
             missing.push("git");
@@ -643,6 +732,13 @@ impl Tools {
         }
         if ["c++", "g++", "clang++"].iter().all(|c| which(c).is_none()) {
             missing.push("a C++ compiler (g++)");
+        }
+        if engine == Engine::Autumn {
+            autumn_engine::missing(&mut missing);
+            if !missing.is_empty() {
+                return Err(format!("install {} and try again", missing.join(", ")));
+            }
+            return Ok(Tools { python: PathBuf::new(), nvcc: nvcc.unwrap() });
         }
         let python = ["python3", "python3.14", "python3.13", "python3.12", "python3.11", "python3.10", "python"].iter().filter_map(|n| which(n)).find(|p| python_ok(p));
         if python.is_none() {
@@ -659,7 +755,7 @@ fn python_ok(p: &Path) -> bool {
     Command::new(p).args(["-c", "import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)"]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
 }
 
-fn which(name: &str) -> Option<PathBuf> {
+pub(crate) fn which(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
@@ -701,7 +797,7 @@ pub fn ninja_progress(line: &str) -> Option<(u32, u32)> {
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
-/// a line of compiler, linker, cmake, pip or git output that says what went wrong
+/// a line of compiler, linker, cmake, make, pip or git output that says what went wrong
 pub fn looks_like_the_reason(line: &str) -> bool {
     let low = line.to_lowercase();
     !low.starts_with("ninja: build stopped")
@@ -821,7 +917,7 @@ mod tests {
         let copy = tmp.join("copy");
         assert!(Command::new("git").args(["clone", "-q"]).arg(&origin).arg(&copy).status().unwrap().success());
         let paths = Paths::at(tmp.join("home"));
-        let mut job = Job { paths, cfg: StrataCfg::default(), inner: Arc::new(Mutex::new(Inner { snap: Snapshot::default(), started: None })), cancel: Arc::new(AtomicBool::new(false)), log: None, weight_done: 0.0, scale: 1.0 };
+        let mut job = Job { engine: Engine::Strata, paths, cfg: StrataCfg::default(), inner: Arc::new(Mutex::new(Inner { snap: Snapshot::default(), started: None })), cancel: Arc::new(AtomicBool::new(false)), log: None, weight_done: 0.0, scale: 1.0 };
         let g = job.git_state(&copy).unwrap();
         assert_eq!((g.behind, g.ahead, g.dirty), (0, 0, false));
         std::fs::write(origin.join("a"), "2").unwrap();
@@ -845,7 +941,7 @@ mod tests {
     fn a_command_can_be_cancelled() {
         let paths = Paths::at(std::env::temp_dir().join(format!("air-setup-cancel-{}", std::process::id())));
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut job = Job { paths: paths.clone(), cfg: StrataCfg::default(), inner: Arc::new(Mutex::new(Inner { snap: Snapshot::default(), started: None })), cancel: cancel.clone(), log: None, weight_done: 0.0, scale: 1.0 };
+        let mut job = Job { engine: Engine::Strata, paths: paths.clone(), cfg: StrataCfg::default(), inner: Arc::new(Mutex::new(Inner { snap: Snapshot::default(), started: None })), cancel: cancel.clone(), log: None, weight_done: 0.0, scale: 1.0 };
         let t = std::thread::spawn({
             let cancel = cancel.clone();
             move || {
@@ -866,7 +962,7 @@ mod tests {
     #[test]
     fn a_failing_command_reports_the_reason() {
         let paths = Paths::at(std::env::temp_dir().join(format!("air-setup-fail-{}", std::process::id())));
-        let mut job = Job { paths: paths.clone(), cfg: StrataCfg::default(), inner: Arc::new(Mutex::new(Inner { snap: Snapshot::default(), started: None })), cancel: Arc::new(AtomicBool::new(false)), log: None, weight_done: 0.0, scale: 1.0 };
+        let mut job = Job { engine: Engine::Strata, paths: paths.clone(), cfg: StrataCfg::default(), inner: Arc::new(Mutex::new(Inner { snap: Snapshot::default(), started: None })), cancel: Arc::new(AtomicBool::new(false)), log: None, weight_done: 0.0, scale: 1.0 };
         let mut c = Command::new("sh");
         c.args(["-c", "echo compiling; echo 'x.cu:3: error: nvcc cannot find the thing' >&2; echo ninja: build stopped: subcommand failed.; exit 1"]);
         let e = job.run("compiling", c, 0.0).unwrap_err();

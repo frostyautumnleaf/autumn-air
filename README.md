@@ -9,7 +9,8 @@ acts with a cursor of its own, so your mouse stays yours.
   Settings can install that backend for you (download, build) and update it when there are new changes.
 - **Another PC's model**: `autumn-air --server` on a PC with a strong graphics card shares its model with the local
   network; on the other PC, **Connect to a server** and the server's local address does the thinking there
-  ([docs/PROGRAM.md](docs/PROGRAM.md#using-another-pcs-model-server-and-connect)).
+  ([docs/PROGRAM.md](docs/PROGRAM.md#using-another-pcs-model-server-and-connect)). With `--autumnengine` the server runs the
+  model on [autumn-engine](https://github.com/frostyautumnleaf/autumn-engine) instead, which it installs by itself.
 - **The model sees a live video of the desktop** (24 frames a second by default, the screen's own size) and **hears you**:
   speech is turned into text by Whisper on the CPU and arrives together with the video, stamped with when you spoke.
   The video is made on the GPU (Vulkan compute shaders do the JPEG compression) and read on the GPU (nvJPEG and a patch

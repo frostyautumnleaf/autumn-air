@@ -1,5 +1,6 @@
 //! Autumn Air core: everything that is not pixels or a window.
 pub mod agent;
+pub mod autumn_engine;
 pub mod config;
 pub mod director;
 pub mod feed;

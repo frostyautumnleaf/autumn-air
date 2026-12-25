@@ -45,9 +45,11 @@ autumn_air/
   screenshots/       what the agent's screenshot tool saved
   strata/            tokenizer packs and run configs Autumn Air makes for Strata
   strata-autumn-edition/   the backend, when Settings > Install put it here (its own git checkout)
+  autumn-engine/     the other backend, when the server was started with --autumnengine (its own git checkout)
   state/history.json the latest 100 requests with the agent's answers (no video)
   state/screencast_token_<monitor>   the remembered answer of the screen sharing dialog, one for each monitor (KDE, GNOME)
-  logs/              autumn-air.log, strata.log, strata-setup.log (the install and update output)
+  logs/              autumn-air.log, strata.log, strata-setup.log (the install and update output);
+                     autumn-engine.log and autumn-engine-setup.log with --autumnengine
 ```
 
 ## Running
@@ -66,6 +68,7 @@ autumn-air --no-speech     # do not listen
 autumn-air --backend URL   # use a Strata server that is already running (testing)
 autumn-air --server        # no window: share this PC's model with the local network (see below)
 autumn-air --server --port 19000   # ... on another port (default 18766)
+autumn-air --server --autumnengine # ... with autumn-engine running the model instead of Strata (see below)
 autumn-air --speech-wav F  # play a WAV file as the microphone (testing)
 autumn-air --setup         # no window: install strata-autumn-edition, or build what changed in the copy that is there
 autumn-air --check F       # no window: try the model on the tasks of F and say how many it got right (see below)
@@ -153,6 +156,31 @@ n-gram tables are read from the SSD), `args = ["--pool-workers", "16"]` (more en
 letting it attend densely over its recent window. Measured on three RTX 3060 with Swift-Qwen4-35B-A3B-Q8_K_XL: 60-72% of the
 drafts accepted, 62-73 tokens/s instead of 51.
 
+### autumn-engine instead of Strata: `--autumnengine`
+
+```sh
+autumn-air --server --autumnengine                 # installs autumn-engine the first time, then runs the model on it
+autumn-air --server --autumnengine --model FILE
+autumn-air --setup --autumnengine                  # only install it, or bring the installed one up to date, then end
+```
+
+The server then uses [autumn-engine](https://github.com/frostyautumnleaf/autumn-engine) in place of strata-autumn-edition,
+which is neither needed nor installed. The first time it downloads the engine into `autumn-engine` in the Autumn Air
+folder and compiles it for the oldest graphics card of the PC (a few minutes, logged like Strata's install); later starts
+use it as it is, and compile again only when its source or the cards changed. `AUTUMN_ENGINE_ROOT` names a copy of your own to
+use instead. Nothing changes for the PCs that connect: the same address, requests and live video.
+
+It needs Linux, an NVIDIA card with the CUDA toolkit (`nvcc`), git, make, a C++ compiler and the headers of libpng and
+libjpeg; what is missing is named. It needs no Python and no pack: the model file is read as it is.
+
+- **Models**: Qwen4 (`qwen4exp`) in Q8 or Q6_K, on up to three cards and the processor, and the small dense Qwen3.5 models
+  (`qwen35`: 0.8B, 2B, 4B) on the first card picked. For another model (Gemma 4, Muse-Glimmer, a Qwen3.5 MoE) it says that it
+  cannot run it; the list a connected PC sees has only the models it can.
+- **Settings**: the context size, the model, the cards (`--gpus`) and the LoRA adapter (Qwen4) are used like with Strata. The
+  KV cache is always fp16. `draft = 0` turns a Qwen4's own drafting off. The prompt chunk, the layer split, `args` and
+  `[strata.env]` are Strata's and are not passed on.
+- The program without `--server` always uses Strata; there the option is refused with a message.
+
 Building a server-only program: `cargo build --release --no-default-features` leaves out the desktop (Wayland overlay,
 screen capture) and the microphone (ALSA, Whisper), so the PC needs none of their system libraries; it only runs with
 `--server`. `--features desktop` adds the overlay without the microphone.
@@ -191,7 +219,7 @@ shows it), and then the client's Connect says nothing answered even though the s
 `sudo ufw allow from 192.168.1.0/24 to any port 18766 proto tcp` (use your network's range). The server listens on the PC's
 local addresses only and leaves out Docker and other virtual networks.
 The wire format is small: `GET /autumn/info` (who and what model), `POST /autumn/connect`, `POST /autumn/release`, and
-every other request (`/v1/chat/completions`, `/health`, `/v1/models`) is passed to Strata unchanged.
+every other request (`/v1/chat/completions`, `/health`, `/v1/models`) is passed to Strata (or autumn-engine) unchanged.
 
 ## Installing and updating the backend
 

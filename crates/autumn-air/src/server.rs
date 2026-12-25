@@ -9,6 +9,9 @@
 //! peer that is not a local address, and lets one PC use the model at a time (the Strata engine
 //! keeps one conversation's cache, and two agents would keep throwing each other's away).
 //! Between them sits a plain HTTP forwarder to Strata, which stays on 127.0.0.1.
+//!
+//! `--autumnengine` puts autumn-engine in Strata's place: installed the first time like Strata is, started on the same
+//! local port, asked the same requests. For the clients nothing changes.
 use crate::Opts;
 use crate::launch::{self, Launch};
 use air_core::config::Config;
@@ -16,7 +19,7 @@ use air_core::gguf::{self, ModelInfo};
 use air_core::lan::{self, DEFAULT_PORT, Info, PROTOCOL, ServerCard, ServerChoice, ServerSettings, ServerView, is_lan};
 use air_core::paths::Paths;
 use air_core::strata::Backend;
-use air_core::strata_setup::{Op, Setup, State};
+use air_core::strata_setup::{Engine, Op, Setup, State};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,6 +136,9 @@ impl Shared {
             gguf::check_lora(l, &model)?;
         }
         let mut cfg = self.cfg.lock().unwrap();
+        if cfg.strata.autumn_engine {
+            air_core::autumn_engine::runs(&model)?;
+        }
         cfg.model.path = Some(path);
         cfg.model.lora = lora;
         cfg.strata.context = new.context;
@@ -177,7 +183,7 @@ fn options(cfg: &Config, paths: &Paths) -> ServerView {
     if let Some(d) = cfg.model.path.as_ref().and_then(|p| p.parent()) {
         dirs.push(d.to_path_buf());
     }
-    let models = gguf::scan(&dirs).into_iter().filter(|m| m.usable()).map(|m| ServerChoice { path: m.path.to_string_lossy().to_string(), label: m.label() }).collect();
+    let models = gguf::scan(&dirs).into_iter().filter(|m| fits(cfg, m)).map(|m| ServerChoice { path: m.path.to_string_lossy().to_string(), label: m.label() }).collect();
     let mut ldirs = cfg.model.lora_dirs.clone();
     ldirs.push(paths.loras());
     ldirs.extend(dirs.iter().cloned());
@@ -379,6 +385,16 @@ fn listen(addr: SocketAddr, sh: Arc<Shared>) -> io::Result<()> {
 
 // ---- the program -----------------------------------------------------------------------------------
 
+/// the server's engine can run this model as an agent
+fn fits(cfg: &Config, m: &ModelInfo) -> bool {
+    m.usable() && (!cfg.strata.autumn_engine || air_core::autumn_engine::runs(m).is_ok())
+}
+
+/// the KV cache type the backend runs with: the settings' for Strata; autumn-engine has one kind
+fn kv_of(cfg: &Config) -> String {
+    if cfg.strata.autumn_engine { "fp16".into() } else { cfg.strata.kv.clone() }
+}
+
 /// the model to share: the one in the settings, else the first usable one found
 fn choose_model(cfg: &Config, paths: &Paths) -> Result<ModelInfo, String> {
     let mut dirs = cfg.model.dirs.clone();
@@ -387,11 +403,14 @@ fn choose_model(cfg: &Config, paths: &Paths) -> Result<ModelInfo, String> {
         dirs.push(d.to_path_buf());
     }
     let found = gguf::scan(&dirs);
-    let path = cfg.model.path.clone().filter(|p| p.exists()).or_else(|| found.iter().find(|m| m.usable()).map(|m| m.path.clone()));
+    let path = cfg.model.path.clone().filter(|p| p.exists()).or_else(|| found.iter().find(|m| fits(cfg, m)).map(|m| m.path.clone()));
     let path = path.ok_or("No model is chosen: start with --model FILE (a Qwen3.5 GGUF with its mmproj next to it), or choose one in the settings of the normal program (they are shared).")?;
     let info = found.iter().find(|m| m.path == path).cloned().or_else(|| gguf::probe(&path)).ok_or_else(|| format!("{} is not a readable GGUF model.", path.display()))?;
     if !info.usable() {
         return Err(format!("{} cannot be used: the agent needs a Qwen3.5 family model with a vision projector (mmproj file) next to it.", info.label()));
+    }
+    if cfg.strata.autumn_engine {
+        air_core::autumn_engine::runs(&info)?;
     }
     Ok(info)
 }
@@ -403,52 +422,63 @@ fn host_port(base: &str) -> Result<SocketAddr, String> {
 
 /// `autumn-air --setup`: install strata-autumn-edition, or build what changed in the copy that is there, and end.
 /// It is Settings > Backend > Install without the window. A copy that is there keeps its source files as they are.
-pub fn setup(cfg: &Config, paths: &Paths, signalled: &AtomicBool) -> Result<(), String> {
-    install_strata(&Setup::new(paths, &cfg.strata), cfg, paths, signalled)?;
+/// With `--autumnengine` it is about autumn-engine: installed, or brought up to date with GitHub.
+pub fn setup(cfg: &Config, paths: &Paths, autumn_engine: bool, signalled: &AtomicBool) -> Result<(), String> {
+    if autumn_engine {
+        let setup = Setup::autumn_engine(paths);
+        // (there is no Update button for it, so this is where it gets the new changes)
+        let op = if setup.snapshot().root.is_some() { Op::Update } else { Op::Install };
+        install(Engine::Autumn, op, &setup, cfg, paths, signalled)?;
+        log::info!("ready: autumn-engine in {}; start the server with --server --autumnengine", setup.snapshot().root.unwrap_or_default().display());
+        return Ok(());
+    }
+    install(Engine::Strata, Op::Install, &Setup::new(paths, &cfg.strata), cfg, paths, signalled)?;
     let ins = air_core::strata::locate(&cfg.strata, paths)?;
     log::info!("ready: {} with the engine {} and the picture reader {}", ins.root.display(), ins.engine.display(), ins.vision.display());
     Ok(())
 }
 
-/// Strata is installed and built, or it is made so now: downloaded into the Autumn Air folder (the default
+/// The backend is installed and built, or it is made so now: downloaded into the Autumn Air folder (the default
 /// config directory) and compiled, the same as Settings > Backend > Install, with the progress in the log.
-fn ensure_strata(cfg: &Config, paths: &Paths, signalled: &AtomicBool) -> Result<(), String> {
-    let setup = Setup::new(paths, &cfg.strata);
+fn ensure_backend(cfg: &Config, paths: &Paths, signalled: &AtomicBool) -> Result<(), String> {
+    let engine = if cfg.strata.autumn_engine { Engine::Autumn } else { Engine::Strata };
+    let setup = Setup::of(engine, paths, &cfg.strata);
     match setup.snapshot().state {
         State::Installed | State::UpToDate | State::UpdateAvailable(_) => Ok(()),
-        _ => install_strata(&setup, cfg, paths, signalled),
+        _ => install(engine, Op::Install, &setup, cfg, paths, signalled),
     }
 }
 
-fn install_strata(setup: &Setup, cfg: &Config, paths: &Paths, signalled: &AtomicBool) -> Result<(), String> {
-    match air_core::strata::find_root(&cfg.strata, paths) {
-        Some(root) => log::info!("building strata-autumn-edition in {} (the first time takes a while: it compiles the engine for your graphics card)", root.display()),
-        None => log::info!("strata-autumn-edition is not installed yet; installing it into {} (this takes a while: it compiles the engine for your graphics card)", paths.root.join(air_core::strata_setup::FOLDER).display()),
+fn install(engine: Engine, op: Op, setup: &Setup, cfg: &Config, paths: &Paths, signalled: &AtomicBool) -> Result<(), String> {
+    let name = engine.name();
+    match engine.root(&cfg.strata, paths) {
+        Some(root) => log::info!("building {name} in {} (the first time takes a while: it compiles the engine for your graphics card)", root.display()),
+        None => log::info!("{name} is not installed yet; installing it into {} (this takes a while: it compiles the engine for your graphics card)", paths.root.join(name).display()),
     }
-    setup.start(Op::Install, &cfg.strata, false);
+    setup.start(op, &cfg.strata, false);
     let (mut step, mut shown) = (String::new(), -1i32);
     let mut last_line = Instant::now();
     loop {
         std::thread::sleep(Duration::from_millis(300));
         if signalled.load(Ordering::Relaxed) {
             setup.shutdown();
-            return Err("stopped while installing strata-autumn-edition".into());
+            return Err(format!("stopped while installing {name}"));
         }
         let snap = setup.snapshot();
         match snap.state {
             State::Working(_) | State::Checking => {
                 let pct = (snap.progress * 100.0) as i32 / 5 * 5;
                 if snap.step != step || pct != shown || last_line.elapsed() > Duration::from_secs(60) {
-                    log::info!("server: installing strata-autumn-edition, {} ({pct}%, {:.0} s): {}", snap.step, snap.secs, snap.detail);
+                    log::info!("server: installing {name}, {} ({pct}%, {:.0} s): {}", snap.step, snap.secs, snap.detail);
                     (step, shown, last_line) = (snap.step, pct, Instant::now());
                 }
             }
-            State::Failed(_) => return Err(format!("could not install strata-autumn-edition: {}", snap.detail)),
+            State::Failed(_) => return Err(format!("could not install {name}: {}", snap.detail)),
             _ => {
                 if snap.detail == "cancelled" {
-                    return Err("the install of strata-autumn-edition was cancelled".into());
+                    return Err(format!("the install of {name} was cancelled"));
                 }
-                log::info!("server: strata-autumn-edition installed ({})", snap.version);
+                log::info!("server: {name} installed ({})", snap.version);
                 return Ok(());
             }
         }
@@ -479,10 +509,10 @@ pub(crate) fn start_backend(cfg: &mut Config, paths: &Paths, external: Option<&s
         cfg.strata.lora = cfg.model.lora.clone();
     }
     if external.is_none() {
-        ensure_strata(cfg, paths, signalled)?;
+        ensure_backend(cfg, paths, signalled)?;
     }
     let label = model.as_ref().map(|m| m.label()).unwrap_or_default();
-    log::info!("server: starting {} (context {}, KV {})", if label.is_empty() { "the backend that is already running".into() } else { label.clone() }, cfg.strata.context, cfg.strata.kv);
+    log::info!("server: starting {} (context {}, KV {})", if label.is_empty() { "the backend that is already running".into() } else { label.clone() }, cfg.strata.context, kv_of(cfg));
 
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = channel();
@@ -519,7 +549,7 @@ pub(crate) fn start_backend(cfg: &mut Config, paths: &Paths, external: Option<&s
 }
 
 fn info_of(cfg: &Config, name: &str, label: &str) -> Info {
-    Info { program: "autumn-air".into(), protocol: PROTOCOL, version: env!("CARGO_PKG_VERSION").into(), model: name.to_string(), label: label.to_string(), context: cfg.strata.context, kv: cfg.strata.kv.clone(), busy: false, you: false, gemma: cfg.strata.gemma, muse: cfg.video.muse, frames: cfg.video.frames }
+    Info { program: "autumn-air".into(), protocol: PROTOCOL, version: env!("CARGO_PKG_VERSION").into(), model: name.to_string(), label: label.to_string(), context: cfg.strata.context, kv: kv_of(cfg), busy: false, you: false, gemma: cfg.strata.gemma, muse: cfg.video.muse, frames: cfg.video.frames }
 }
 
 pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static AtomicBool) -> Result<(), String> {
@@ -531,6 +561,7 @@ pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static Atomic
     }
     // nobody sits at this PC: every card that Strata can use is used, unless the settings or --gpus name some
     cfg.strata.headless = true;
+    cfg.strata.autumn_engine = opts.autumn_engine;
     if let Some(g) = &opts.gpus {
         cfg.strata.gpu = g.clone();
     }
@@ -577,6 +608,7 @@ pub fn run(opts: Opts, paths: Paths, mut cfg: Config, signalled: &'static Atomic
             drop(backend.take());
             let mut next = sh.cfg.lock().unwrap().clone();
             next.strata.headless = true;
+            next.strata.autumn_engine = opts.autumn_engine;
             let shp = sh.clone();
             let progress = move |t: &str| {
                 shp.live.lock().unwrap().detail = t.to_string();

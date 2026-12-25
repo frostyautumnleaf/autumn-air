@@ -43,6 +43,8 @@ pub struct Opts {
     pub prompt: Option<PathBuf>,
     /// no window: install or rebuild strata-autumn-edition, then end
     pub setup: bool,
+    /// with `server` (or `setup`): autumn-engine in place of strata-autumn-edition
+    pub autumn_engine: bool,
     pub port: Option<u16>,
     /// the graphics cards for Strata (`all`, `0,1`, ...); the settings say otherwise
     pub gpus: Option<air_core::config::Gpus>,
@@ -63,6 +65,8 @@ usage: autumn-air [options]
   --backend URL        use a Strata server that is already running instead of starting one
   --setup              no window: install strata-autumn-edition (or build what changed in the copy that is there), then end
   --server             no window: run the model of this PC for other PCs on the local network (they press Connect)
+  --autumnengine       with --server: run the model on autumn-engine instead of strata-autumn-edition; it is installed by itself the first time
+                       (with --setup: install autumn-engine, or bring the installed one up to date, then end)
   --gpus LIST          the graphics cards for the model: all, or numbers like 0,1 (with --server the default is every usable card, split with Strata's layer split)
   --port N             with --server: the port to listen on (default 18766)
   --check FILE         no window: try the model on the tasks of FILE (JSON lines: a picture of a screen, what the user says, what is
@@ -108,6 +112,7 @@ fn parse() -> Result<Opts, String> {
             "--no-input" => o.no_input = true,
             "--server" => o.server = true,
             "--setup" => o.setup = true,
+            "--autumnengine" | "--autumn-engine" => o.autumn_engine = true,
             "--check" => o.check = Some(val("--check")?.into()),
             "--pixels" => o.pixels = true,
             "--out" => o.out = Some(val("--out")?.into()),
@@ -130,6 +135,12 @@ fn parse() -> Result<Opts, String> {
             }
             other => return Err(format!("unknown option {other}; see --help")),
         }
+    }
+    if o.autumn_engine && !(o.server || o.setup) {
+        return Err("--autumnengine goes with --server: only the server mode can run the model on autumn-engine".into());
+    }
+    if o.autumn_engine && o.backend.is_some() {
+        return Err("--backend names a server that is already running, so --autumnengine has nothing to start: leave one of them out".into());
     }
     Ok(o)
 }
@@ -157,7 +168,7 @@ fn main() {
     let cfg = Config::load(&paths);
     log::info!("Autumn Air {} in {}", env!("CARGO_PKG_VERSION"), paths.root.display());
     let result = if opts.setup {
-        server::setup(&cfg, &paths, &SIGNALLED)
+        server::setup(&cfg, &paths, opts.autumn_engine, &SIGNALLED)
     } else if opts.check.is_some() || opts.prompt.is_some() {
         try_out(opts, paths, cfg)
     } else if opts.server {

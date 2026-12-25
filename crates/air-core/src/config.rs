@@ -119,6 +119,9 @@ pub struct StrataCfg {
     /// set by `--server`: nobody sits at this PC, so "auto" means every card
     #[serde(skip)]
     pub headless: bool,
+    /// set by the program (`--server --autumnengine`): autumn-engine runs the model in place of Strata
+    #[serde(skip)]
+    pub autumn_engine: bool,
     /// set by the program when the chosen model is a Qwen4: Strata also needs its `q4_lite` engine build
     #[serde(skip)]
     pub qwen4: bool,
@@ -216,7 +219,7 @@ impl Default for VideoCfg {
 }
 impl Default for StrataCfg {
     fn default() -> Self {
-        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: Gpus::auto(), prefill: "auto".into(), draft: 4, layer_split: "auto".into(), args: vec![], env: Default::default(), headless: false, qwen4: false, gemma: false, lora: None }
+        StrataCfg { root: None, engine: None, vision: None, python: None, port: 18765, context: 32768, kv: "fp8".into(), gpu: Gpus::auto(), prefill: "auto".into(), draft: 4, layer_split: "auto".into(), args: vec![], env: Default::default(), headless: false, autumn_engine: false, qwen4: false, gemma: false, lora: None }
     }
 }
 impl Default for SpeechCfg {

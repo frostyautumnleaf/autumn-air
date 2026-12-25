@@ -212,7 +212,7 @@ fn muse_split(layers: u32, n: usize, setting: &str) -> Result<String, String> {
     Ok((0..n).map(|i| (base + u32::from(i < extra)).to_string()).collect::<Vec<_>>().join(","))
 }
 
-fn safe_name(model: &ModelInfo) -> String {
+pub(crate) fn safe_name(model: &ModelInfo) -> String {
     let stem = model.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "model".into());
     stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect()
 }
@@ -403,41 +403,53 @@ fn prepare_gemma(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
     Ok((file, name))
 }
 
+/// a running backend: Strata's server, or autumn-engine's ([`crate::autumn_engine::start`])
 pub struct Backend {
     child: Child,
     pub base: String,
     pub model_name: String,
+    /// for the messages about it, and its log in the logs folder
+    what: &'static str,
+    log: PathBuf,
 }
 
 impl Backend {
     pub fn start(cfg: &StrataCfg, ins: &Install, run: &Path, model_name: &str, paths: &Paths) -> Result<Backend, String> {
-        let log = std::fs::File::create(paths.logs().join("strata.log")).map_err(|e| e.to_string())?;
-        let log2 = log.try_clone().map_err(|e| e.to_string())?;
         let mut cmd = Command::new(&ins.bin);
         cmd.args(["serve", "--profile"]).arg(run).args(["--port", &cfg.port.to_string(), "--host", "127.0.0.1"])
             .env("STRATA_PYTHON", &ins.python)
             .env("STRATA_HOME", paths.strata().join("home"))
-            .current_dir(&ins.root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log))
-            .stderr(Stdio::from(log2));
+            .current_dir(&ins.root);
         if !cfg.qwen4 && !cfg.gemma {
             // the Qwen3.5 agent cache: snapshots at named prompt positions, and few periodic ones (the Qwen4 engine has no use for them)
             cmd.env("STRATA_Q36_ANCHORS", "4").env("STRATA_Q36_CKPT_N", "2");
         }
+        Backend::spawn(cmd, cfg.port, model_name, "Strata", "strata.log", paths)
+    }
+
+    /// Start a server that will answer on `port` of this PC, its output in `log` of the logs folder.
+    pub(crate) fn spawn(mut cmd: Command, port: u16, model_name: &str, what: &'static str, log: &str, paths: &Paths) -> Result<Backend, String> {
+        let file = paths.logs().join(log);
+        let out = std::fs::File::create(&file).map_err(|e| e.to_string())?;
+        let err = out.try_clone().map_err(|e| e.to_string())?;
+        cmd.stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0); // own group: stopping it stops the engine and the vision reader too
         }
-        let child = cmd.spawn().map_err(|e| format!("could not start {}: {e}", ins.bin.display()))?;
-        Ok(Backend { child, base: format!("http://127.0.0.1:{}", cfg.port), model_name: model_name.to_string() })
+        let child = cmd.spawn().map_err(|e| format!("could not start {}: {e}", cmd.get_program().to_string_lossy()))?;
+        Ok(Backend { child, base: format!("http://127.0.0.1:{port}"), model_name: model_name.to_string(), what, log: file })
     }
 
     /// Ok(true) ready, Ok(false) still loading, Err the backend ended
     pub fn poll(&mut self) -> Result<bool, String> {
         if let Ok(Some(st)) = self.child.try_wait() {
-            return Err(format!("the Strata backend ended ({st}); see logs/strata.log"));
+            // its last words are most often the reason
+            let said = std::fs::read(&self.log).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+            let lines: Vec<&str> = said.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+            let last: String = lines[lines.len().saturating_sub(3)..].join("; ").chars().take(500).collect();
+            return Err(format!("the {} backend ended ({st}{}{last}); see logs/{}", self.what, if last.is_empty() { "" } else { ": " }, self.log.file_name().unwrap_or_default().to_string_lossy()));
         }
         let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_millis(900))).http_status_as_error(false).build().into();
         Ok(agent.get(format!("{}/health", self.base)).call().map(|r| r.status().as_u16() == 200).unwrap_or(false))

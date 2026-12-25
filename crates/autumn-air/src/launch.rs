@@ -1,4 +1,5 @@
-//! Starting the inference backend (strata-autumn-edition) without blocking the overlay.
+//! Starting the inference backend (strata-autumn-edition, or autumn-engine in server mode) without blocking the overlay.
+use air_core::autumn_engine;
 use air_core::config::Config;
 use air_core::gguf::ModelInfo;
 #[cfg(feature = "desktop")]
@@ -51,23 +52,31 @@ pub fn run(cfg: Config, paths: Paths, model: Option<ModelInfo>, external: Option
         return send(Launch::Ready { backend: None, base, model: name, context: None, server: None, gemma: None, muse: false, frames: 0 });
     }
     let Some(model) = model else { return send(Launch::Failed("no model is chosen".into())) };
-    let ins = match strata::locate(&cfg.strata, &paths) {
-        Ok(i) => i,
-        Err(e) => return send(Launch::Failed(e)),
+    // how long the model may take to load, in minutes (autumn-engine reads a Qwen4 model of 40 GB whole)
+    let (started, minutes, log) = if cfg.strata.autumn_engine {
+        send(Launch::Progress("starting autumn-engine".into()));
+        (autumn_engine::start(&cfg.strata, &model, &paths), 15, autumn_engine::LOG)
+    } else {
+        let ins = match strata::locate(&cfg.strata, &paths) {
+            Ok(i) => i,
+            Err(e) => return send(Launch::Failed(e)),
+        };
+        send(Launch::Progress("preparing the model for Strata".into()));
+        let (run, name) = match strata::prepare(&cfg.strata, &ins, &model, &paths) {
+            Ok(r) => r,
+            Err(e) => return send(Launch::Failed(e)),
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        send(Launch::Progress("starting strata-autumn-edition".into()));
+        (Backend::start(&cfg.strata, &ins, &run, &name, &paths), 4, "strata.log")
     };
-    send(Launch::Progress("preparing the model for Strata".into()));
-    let (run, name) = match strata::prepare(&cfg.strata, &ins, &model, &paths) {
-        Ok(r) => r,
-        Err(e) => return send(Launch::Failed(e)),
-    };
-    if cancel.load(Ordering::Relaxed) {
-        return;
-    }
-    send(Launch::Progress("starting strata-autumn-edition".into()));
-    let mut be = match Backend::start(&cfg.strata, &ins, &run, &name, &paths) {
+    let mut be = match started {
         Ok(b) => b,
         Err(e) => return send(Launch::Failed(e)),
     };
+    let name = be.model_name.clone();
     let t0 = Instant::now();
     let label = model.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     loop {
@@ -80,9 +89,9 @@ pub fn run(cfg: Config, paths: Paths, model: Option<ModelInfo>, external: Option
             Ok(false) => {}
             Err(e) => return send(Launch::Failed(e)),
         }
-        if t0.elapsed() > Duration::from_secs(240) {
+        if t0.elapsed() > Duration::from_secs(minutes * 60) {
             be.stop();
-            return send(Launch::Failed("the model needed more than four minutes to load; see logs/strata.log in the Autumn Air folder".into()));
+            return send(Launch::Failed(format!("the model needed more than {minutes} minutes to load; see logs/{log} in the Autumn Air folder")));
         }
         send(Launch::Progress(format!("loading {label} onto the GPU")));
         std::thread::sleep(Duration::from_millis(400));
