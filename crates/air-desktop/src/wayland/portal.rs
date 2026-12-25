@@ -45,7 +45,10 @@ fn run(fps: u32, cfg: EncodeCfg, clock: Clock, feed: Arc<Feed>, token_file: Path
     *sh.note.lock().unwrap() = if token.is_some() { "asking the desktop for the screen".into() } else { "waiting for you to allow screen sharing in the system dialog".into() };
 
     let (got, session, proxy) = rt.block_on(async {
-        let proxy = Screencast::new().await.map_err(|e| format!("the screen sharing portal is not available: {e}"))?;
+        // A connection of this capture's own: `Screencast::new` keeps one for the whole program, and that one dies with the thread of the first
+        // capture. The next capture (Start after Stop, another monitor) then got no answer from the portal, and the agent no picture.
+        let bus = ashpd::zbus::Connection::session().await.map_err(|e| format!("no session bus: {e}"))?;
+        let proxy = Screencast::with_connection(bus).await.map_err(|e| format!("the screen sharing portal is not available: {e}"))?;
         let session = proxy.create_session(Default::default()).await.map_err(|e| e.to_string())?;
         proxy
             .select_sources(
