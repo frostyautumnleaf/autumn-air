@@ -6,7 +6,7 @@ use air_core::agent::{self, AgentState, Cmd, Env, Link, Screens, Status};
 use air_core::config::Config;
 
 /// JPEG quality of a screenshot (Autumn Natter's computer use makes them at 80)
-const SHOT_QUALITY: u8 = 80;
+pub const SHOT_QUALITY: u8 = 80;
 use air_core::director::{Director, Geometry};
 use air_core::feed::{Clock, Feed, Inbox, Source, UserEvent};
 use air_core::gguf::{self, ModelInfo};
@@ -767,7 +767,7 @@ impl Frontend for App {
                 match c {
                     Cmd::Batch(id, steps) => {
                         // the panel holds the keyboard: when the agent is about to click or type, let go of it
-                        if steps.iter().any(|s| matches!(s.op, Op::Click { .. } | Op::ClickHold { .. } | Op::Drag { .. } | Op::TypeText { .. } | Op::SwitchMonitor { .. })) && self.ui.screen == Screen::Panel {
+                        if steps.iter().any(|s| s.op.is_input() || matches!(s.op, Op::SwitchMonitor { .. })) && self.ui.screen == Screen::Panel {
                             self.ui.screen = Screen::Running;
                         }
                         self.director.submit(id, steps)

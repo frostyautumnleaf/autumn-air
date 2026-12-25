@@ -245,6 +245,7 @@ dependencies = [
  "env_logger",
  "libc",
  "log",
+ "resvg",
  "serde_json",
  "ureq",
 ]

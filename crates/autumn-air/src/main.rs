@@ -2,6 +2,8 @@
 #[cfg(feature = "desktop")]
 mod app;
 #[cfg(feature = "desktop")]
+mod check;
+#[cfg(feature = "desktop")]
 mod desk;
 mod launch;
 mod server;
@@ -31,6 +33,16 @@ pub struct Opts {
     pub backend: Option<String>,
     /// no window: share this PC's model with the local network
     pub server: bool,
+    /// no window: try the model on the tasks of this file (testing)
+    pub check: Option<PathBuf>,
+    /// with `check`: the model is asked for pixels in place of 0..1000
+    pub pixels: bool,
+    /// with `check`: where the answers go
+    pub out: Option<PathBuf>,
+    /// write the prompt and the tools the model gets to this file, then end
+    pub prompt: Option<PathBuf>,
+    /// no window: install or rebuild strata-autumn-edition, then end
+    pub setup: bool,
     pub port: Option<u16>,
     /// the graphics cards for Strata (`all`, `0,1`, ...); the settings say otherwise
     pub gpus: Option<air_core::config::Gpus>,
@@ -49,9 +61,15 @@ usage: autumn-air [options]
   --no-input           the agent may draw and write, but never click or type
   --home DIR           use DIR as the Autumn Air folder (default: the config folder of the system, in autumn_air)
   --backend URL        use a Strata server that is already running instead of starting one
+  --setup              no window: install strata-autumn-edition (or build what changed in the copy that is there), then end
   --server             no window: run the model of this PC for other PCs on the local network (they press Connect)
   --gpus LIST          the graphics cards for the model: all, or numbers like 0,1 (with --server the default is every usable card, split with Strata's layer split)
   --port N             with --server: the port to listen on (default 18766)
+  --check FILE         no window: try the model on the tasks of FILE (JSON lines: a picture of a screen, what the user says, what is
+                       expected) and say how many it got right; nothing is clicked (testing)
+  --out FILE           with --check: write every answer to FILE
+  --pixels             with --check: ask the model for pixels in place of 0 to 1000 (to compare the two)
+  --prompt FILE        write the system prompt and the tools the model gets to FILE as JSON (to make training data with)
   --speech-wav FILE    play a WAV file as the microphone (testing)
   --version, --help
 
@@ -89,6 +107,11 @@ fn parse() -> Result<Opts, String> {
             "--no-speech" => o.no_speech = true,
             "--no-input" => o.no_input = true,
             "--server" => o.server = true,
+            "--setup" => o.setup = true,
+            "--check" => o.check = Some(val("--check")?.into()),
+            "--pixels" => o.pixels = true,
+            "--out" => o.out = Some(val("--out")?.into()),
+            "--prompt" => o.prompt = Some(val("--prompt")?.into()),
             "--gpus" => o.gpus = Some(air_core::config::Gpus::parse(&val("--gpus")?)?),
             "--port" => o.port = Some(val("--port")?.parse().map_err(|_| "--port needs a number".to_string())?),
             "--model" => o.model = Some(val("--model")?.into()),
@@ -133,7 +156,15 @@ fn main() {
     }
     let cfg = Config::load(&paths);
     log::info!("Autumn Air {} in {}", env!("CARGO_PKG_VERSION"), paths.root.display());
-    let result = if opts.server { server::run(opts, paths, cfg, &SIGNALLED) } else { run(opts, paths, cfg) };
+    let result = if opts.setup {
+        server::setup(&cfg, &paths, &SIGNALLED)
+    } else if opts.check.is_some() || opts.prompt.is_some() {
+        try_out(opts, paths, cfg)
+    } else if opts.server {
+        server::run(opts, paths, cfg, &SIGNALLED)
+    } else {
+        run(opts, paths, cfg)
+    };
     if let Err(e) = result {
         eprintln!("autumn-air: {e}");
         std::process::exit(1);
@@ -156,4 +187,17 @@ fn run(_: Opts, _: Paths, _: Config) -> Result<(), String> {
 #[cfg(not(feature = "desktop"))]
 fn run(_: Opts, _: Paths, _: Config) -> Result<(), String> {
     Err("this build is a server only (built without the desktop feature): start it with --server".into())
+}
+
+#[cfg(feature = "desktop")]
+fn try_out(opts: Opts, paths: Paths, cfg: Config) -> Result<(), String> {
+    match &opts.prompt {
+        Some(file) => check::write_prompt(file),
+        None => check::run(opts, paths, cfg, &SIGNALLED),
+    }
+}
+
+#[cfg(not(feature = "desktop"))]
+fn try_out(_: Opts, _: Paths, _: Config) -> Result<(), String> {
+    Err("--check and --prompt need a build with the desktop feature".into())
 }

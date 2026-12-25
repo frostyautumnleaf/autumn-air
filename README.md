@@ -14,7 +14,8 @@ acts with a cursor of its own, so your mouse stays yours.
   speech is turned into text by Whisper on the CPU and arrives together with the video, stamped with when you spoke.
   The video is made on the GPU (Vulkan compute shaders do the JPEG compression) and read on the GPU (nvJPEG and a patch
   kernel in strata-autumn-edition's picture reader); there is a CPU fallback.
-- **It can act**: wait, click, hold, drag, draw (with named drawings it can edit), take screenshots, write
+- **It can act**: wait, click, double-click, hold, drag, scroll, press keys, put boxes around things to show you where
+  they are, draw (with named drawings it can edit), take screenshots, write
   on the screen (streamed letter by letter with a quill), and type into the app you are using. Any
   number of these can be chained in one answer, with a delay between them. With several monitors it can
   also swap between them: the companion, its cursor and the video feed move to the other monitor.

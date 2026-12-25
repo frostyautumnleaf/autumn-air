@@ -78,7 +78,7 @@ pub struct VideoCfg {
     #[serde(skip)]
     pub muse: bool,
     /// what the model gets of the screen: `video` (the frames of the last moments, timestamped) or `screenshots` (the screen as it is now, one picture
-    /// a step, sized the way Autumn Natter's computer use sizes its screenshots)
+    /// a step). Both are made at the screen's own size unless `max_side` says otherwise
     pub mode: VideoMode,
     pub jpeg_quality: u8,
     /// make the frames on the graphics card (resize, colour conversion and JPEG compression as compute shaders); off, or with no usable card, the CPU makes them

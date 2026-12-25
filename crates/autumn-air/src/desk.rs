@@ -1,6 +1,6 @@
 //! How the agent acts on the real desktop: the Director's `Host`.
 use air_core::director::{Host, Switch};
-use air_core::tools::Button;
+use air_core::tools::{Button, Chord};
 use air_core::world::P;
 use air_desktop::frames::{CaptureShared, save_crop};
 use air_desktop::wayland::inject::Injector;
@@ -80,6 +80,14 @@ impl Host for Desk {
         }
         let i = self.inj.as_mut().ok_or("this desktop gives no way to type")?;
         i.type_char('\n')
+    }
+    fn scroll(&mut self, p: P, dx: i32, dy: i32) -> Result<(), String> {
+        let i = self.inj.as_mut().ok_or("this desktop gives no way to scroll")?;
+        i.scroll(p.0, p.1, dx, dy);
+        Ok(())
+    }
+    fn press_keys(&mut self, chord: &Chord) -> Result<(), String> {
+        self.inj.as_mut().ok_or("this desktop gives no way to press keys")?.press(chord)
     }
     fn clean_view(&mut self, hidden: bool) {
         self.hidden = hidden;

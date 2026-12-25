@@ -144,13 +144,13 @@ How a step works\n\
 - Look at the video to see what your last actions did before you do more. Do not repeat an action that already worked.\n\
 \n\
 Talking to the user\n\
-- Talk by writing on the screen with text_write, in plain words without emoji. Keep one text box (named \"main\") for what you say, and write into it again to replace the words. Keep the words short. Your companion's icon sits at the top middle of the screen (about x 430 to 570, y 0 to 250): never write over it. Put your words just below it (around x 300 to 700, y 280 to 380) or in a quiet corner, where they do not cover what the user is working on.\n\
+- Talk by writing on the screen with text_write, in plain words without emoji. Keep one text box (named \"main\") for what you say, and write into it again to replace the words. Keep the words short. Your companion's icon sits at the top middle of the screen (about x 430 to 570, y 0 to 250). The user sees it, but it is not in your pictures: never write over that place. Put your words just below it (around x 300 to 700, y 280 to 380) or in a quiet corner, where they do not cover what the user is working on.\n\
 - A box you made only for a moment (a question, a notice) must be removed with text_clear when it is no longer needed.\n\
 - When the user is speaking, wait until they have finished.\n\
 \n\
 Acting on the desktop\n\
-- click, click_hold, drag and type_text act on the real desktop. Click a text field before you type into it. Never delete, buy, send, close or change anything the user did not ask for; when unsure, ask in a text box first.\n\
-- Use draw to point at things (circle, underline, arrow) and remove the drawing afterwards with draw_clear. Give every drawing a name.\n\
+- click, click_hold, drag, scroll, type_text and key act on the real desktop. Click a text field before you type into it. Never delete, buy, send, close or change anything the user did not ask for; when unsure, ask in a text box first.\n\
+- To show where something is, put a box around it with highlight; use draw for other marks (circle, underline, arrow). Remove them afterwards with draw_clear. Give every drawing a name.\n\
 - screenshot saves a picture of a rectangle of the screen for the user.".to_string();
     if screens.len() >= 2 {
         let list: Vec<String> = screens.iter().enumerate().map(|(i, n)| format!("{} = {}", i + 1, n)).collect();
@@ -251,9 +251,10 @@ impl Reader {
     }
 }
 
-/// The size of a screenshot for the model, the way Autumn Natter's computer use sizes it (`fit_size` in its `screen.rs`): the longest side at most
-/// 1008 pixels (the screen is not enlarged), both sides rounded to whole cells of the model (28 pixels there; 32 for Qwen, 48 for Gemma 4), at least one cell.
-/// A 1920 x 1080 screen becomes 1008 x 560 for Muse.
+/// The size of a screenshot for Muse-Glimmer, which reads at most 1024 cells of a picture: the way Autumn Natter's computer use sizes it (`fit_size` in its
+/// `screen.rs`), the longest side at most 1008 pixels (the screen is not enlarged), both sides rounded to whole cells of the model, at least one cell.
+/// A 1920 x 1080 screen becomes 1008 x 560. The other models read the screen at its own size: a screen made smaller blurs small text and buttons and
+/// moves the places the model points at.
 pub fn shot_size(w: u32, h: u32, cell: u32) -> (u32, u32) {
     let cell = cell.max(1);
     let top = ((1008 / cell).max(1) * cell) as f64;
@@ -298,6 +299,22 @@ pub fn video_budget_for(reader: Reader, setting: u32, w: u32, h: u32) -> u32 {
     }
 }
 
+/// tokens of the screen as one picture: Qwen reads it as a pair of the same frame, the others as the picture it is
+pub fn picture_tokens(reader: Reader, w: u32, h: u32) -> u32 {
+    if reader.pictures() { group_tokens_for(reader, w, h) / 2 } else { group_tokens(w, h) }
+}
+
+/// What the system prompt and the tools take, and the least that is kept for the history, in tokens
+const PROMPT_ROOM: usize = 4500;
+const HISTORY_ROOM: usize = 2000;
+
+/// The video budget of a step, no more than the context has room for: at a screen's own size six pairs of a 4K screen are 48,960 tokens, more than
+/// the 32,768 of the default context. One pair is always taken.
+pub fn video_room(reader: Reader, setting: u32, w: u32, h: u32, context: usize, answer: usize) -> u32 {
+    let room = context.saturating_sub(PROMPT_ROOM + HISTORY_ROOM + answer) as u32;
+    video_budget_for(reader, setting, w, h).min(room).max(group_tokens_for(reader, w, h))
+}
+
 pub fn pick_frames(all: Vec<Arc<Frame>>, token_budget: u32) -> Vec<Arc<Frame>> {
     pick_frames_for(Reader::Video, all, token_budget)
 }
@@ -337,14 +354,39 @@ fn to_requests(events: &[UserEvent]) -> Vec<Request> {
     events.iter().map(|e| Request { source: e.source, at: clock_time(), text: e.text.clone() }).collect()
 }
 
-struct Answer {
-    calls: Vec<(String, String)>,
-    prompt_tokens: u32,
-    cached_tokens: u32,
-    text: String,
+pub struct Answer {
+    /// name and arguments (a JSON text) of each tool call
+    pub calls: Vec<(String, String)>,
+    pub prompt_tokens: u32,
+    pub cached_tokens: u32,
+    pub text: String,
 }
 
-fn parse_answer(v: &Value) -> Answer {
+/// the content of a step's last message: the text, then the screen (one picture, or the frames)
+pub fn step_content(tail: &str, frames: &[Arc<Frame>], shots: bool) -> Vec<Value> {
+    let mut content = vec![json!({"type": "text", "text": tail})];
+    if let Some(f) = frames.last().filter(|_| shots) {
+        content.push(picture_part(f));
+    } else if !frames.is_empty() {
+        content.push(video_part(frames));
+    }
+    content
+}
+
+/// The request of a step: the system prompt and the tools, the history, and the last message.
+pub fn request(cfg: &Config, model: &str, system: &str, tools: &[Value], history: Vec<Value>, content: &[Value]) -> Value {
+    let mut messages = vec![json!({"role": "system", "content": system})];
+    messages.extend(history);
+    messages.push(json!({"role": "user", "content": content}));
+    json!({
+        "model": model, "messages": messages, "tools": tools,
+        "max_tokens": cfg.agent.max_tokens, "temperature": cfg.agent.temperature, "top_p": 0.8, "top_k": 20,
+        "chat_template_kwargs": {"enable_thinking": cfg.agent.thinking},
+        "strata_anchors": ["system", "last_message"],
+    })
+}
+
+pub fn parse_answer(v: &Value) -> Answer {
     let m = &v["choices"][0]["message"];
     let mut calls = vec![];
     if let Some(arr) = m["tool_calls"].as_array() {
@@ -404,11 +446,12 @@ pub fn run(env: Env, link: Link, client: Client, model: String) {
         let shots = env.cfg.video.mode == VideoMode::Screenshots;
         let fresh = env.feed.since(last_end.max(env.clock.now() - 8.0));
         // screenshots: the screen as it is now, one picture (the newest frame, also when nothing moved since the last step but the user asked for something)
-        let frames = if shots { fresh.last().cloned().or_else(|| if pending.is_empty() { None } else { env.feed.newest() }).into_iter().collect() } else { pick_frames_for(reader, fresh, env.cfg.video.token_budget) };
+        let budget = fresh.last().map_or(0, |f| video_room(reader, env.cfg.video.token_budget, f.w, f.h, ctx, env.cfg.agent.max_tokens as usize));
+        let frames = if shots { fresh.last().cloned().or_else(|| if pending.is_empty() { None } else { env.feed.newest() }).into_iter().collect() } else { pick_frames_for(reader, fresh, budget) };
         if let Some(f) = frames.first() {
             // the history gets what the context has left after the video, the system prompt and the tools
-            let video = if shots { group_tokens_for(reader, f.w, f.h) as usize / 2 } else { video_budget_for(reader, env.cfg.video.token_budget, f.w, f.h) as usize };
-            history.max_tokens = ctx.saturating_sub(video + 4500).clamp(2000, ctx / 2);
+            let video = if shots { picture_tokens(reader, f.w, f.h) as usize } else { budget as usize };
+            history.max_tokens = ctx.saturating_sub(video + PROMPT_ROOM + env.cfg.agent.max_tokens as usize).clamp(HISTORY_ROOM, ctx / 2);
         }
         if frames.is_empty() && pending.is_empty() {
             env.status.set(AgentState::Idle);
@@ -428,23 +471,8 @@ pub fn run(env: Env, link: Link, client: Client, model: String) {
             let w = env.world.lock().unwrap();
             compose_tail(env.clock.now(), t0, t1, frames.len(), shots, &pending, speaking, env.inbox.is_transcribing(), cursor, &w, env.screens.note().as_deref())
         };
-        let mut content = vec![json!({"type": "text", "text": tail_text})];
-        if let Some(f) = frames.last().filter(|_| shots) {
-            content.push(picture_part(f));
-        } else if !frames.is_empty() {
-            content.push(video_part(&frames));
-        }
-        let build = |h: &History| -> Value {
-            let mut messages = vec![json!({"role": "system", "content": system})];
-            messages.extend(h.messages());
-            messages.push(json!({"role": "user", "content": content}));
-            json!({
-                "model": model, "messages": messages, "tools": tools,
-                "max_tokens": env.cfg.agent.max_tokens, "temperature": env.cfg.agent.temperature, "top_p": 0.8, "top_k": 20,
-                "chat_template_kwargs": {"enable_thinking": env.cfg.agent.thinking},
-                "strata_anchors": ["system", "last_message"],
-            })
-        };
+        let content = step_content(&tail_text, &frames, shots);
+        let build = |h: &History| request(&env.cfg, &model, &system, &tools, h.messages(), &content);
         let started = Instant::now();
         let reply = loop {
             match client.chat(&build(&history)) {
@@ -645,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn a_screenshot_is_sized_like_natters() {
+    fn a_screenshot_for_muse_is_sized_like_natters() {
         // Autumn Natter's fit_size: longest side 1008 at most, whole cells of 28, never enlarged, at least one cell
         assert_eq!(shot_size(1920, 1080, 28), (1008, 560));
         assert_eq!(shot_size(2560, 1440, 28), (1008, 560));
@@ -654,10 +682,21 @@ mod tests {
         assert_eq!(shot_size(800, 600, 28), (812, 588), "a small screen is not enlarged, only rounded to cells");
         assert_eq!(shot_size(1080, 1920, 28), (560, 1008));
         assert_eq!(shot_size(10, 10, 28), (28, 28));
-        let (w, h) = shot_size(1920, 1080, 48);
-        assert!(w % 48 == 0 && h % 48 == 0 && w <= 1008);
-        let (w, h) = shot_size(1920, 1080, 32);
-        assert!(w % 32 == 0 && h % 32 == 0 && w <= 1008);
+    }
+
+    #[test]
+    fn the_video_of_a_big_screen_leaves_room_in_the_context() {
+        // six pairs of a 1080p screen fit the default context
+        assert_eq!(video_room(Reader::Video, 0, 1920, 1080, 32768, 640), 6 * 2040);
+        // a 4K screen has 8160 tokens a pair: three of them fit, not six
+        let room = video_room(Reader::Video, 0, 3840, 2160, 32768, 640);
+        assert_eq!(room, 32768 - 4500 - 2000 - 640);
+        let big = |t: f64| Arc::new(Frame { t, w: 3840, h: 2160, jpeg: vec![0xff, 0xd8, 0xff, 0xd9] });
+        assert_eq!(pick_frames((0..100).map(|i| big(i as f64 / 24.0)).collect(), room).len(), 6);
+        // however small the context is, the newest pair is sent
+        assert_eq!(video_room(Reader::Video, 0, 1920, 1080, 4096, 640), 2040);
+        assert_eq!(picture_tokens(Reader::Video, 2560, 1440), 3600);
+        assert_eq!(picture_tokens(Reader::Gemma, 1920, 1088), 920);
     }
 
     #[test]

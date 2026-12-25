@@ -67,6 +67,9 @@ autumn-air --backend URL   # use a Strata server that is already running (testin
 autumn-air --server        # no window: share this PC's model with the local network (see below)
 autumn-air --server --port 19000   # ... on another port (default 18766)
 autumn-air --speech-wav F  # play a WAV file as the microphone (testing)
+autumn-air --setup         # no window: install strata-autumn-edition, or build what changed in the copy that is there
+autumn-air --check F       # no window: try the model on the tasks of F and say how many it got right (see below)
+autumn-air --prompt F      # write the system prompt and the tools the model gets to F (to make training data with)
 ```
 
 **Start**: the companion floats to the top middle of the screen and shows the progress ("loading the
@@ -218,7 +221,7 @@ its folder.
 ## How it works
 
 Every step the program takes the video frames since the last step (**the same size as the screen**, 1920x1080
-on a 1080p screen; Settings > Video size can scale it down; frames are thinned to a token budget of six
+on a 1080p screen; Settings > Video size can scale it down; screenshots mode sends the screen's own size too; frames are thinned to a token budget of six
 frame groups, which is about 12 000 tokens at 1080p), what you said or typed, and the list of what the agent has on screen, and sends it to the
 model as the **last message** of a chat: `system prompt`, then the history (your latest 100 requests with the
 agent's tool calls and their results), then this last message. The backend is told (`strata_anchors:
@@ -272,18 +275,41 @@ The agent acts with these tools (coordinates 0 to 1000 across and down the scree
 | tool | what it does |
 | --- | --- |
 | `wait` | nothing to do; sleeps, and is cut short when you speak or type |
-| `click` | one left or right click |
+| `click` | a left or right click; with `count` 2 a double click |
 | `click_hold` | press and hold for some milliseconds |
 | `drag` | press, move through several points taking a given time for each, release |
+| `scroll` | turns the mouse wheel over a place, up, down, left or right, some steps (default 3, about 10 is a page) |
+| `highlight` | puts a box around each thing it was asked to show, given by the middle and the size; the boxes are a drawing with a name, so `draw_clear` removes them |
 | `draw` | a stroke with a colour and thickness, in a **named drawing**; `draw_erase_stroke`, `draw_clear`, `draw_move` edit it |
 | `screenshot` | the cursor goes to the first corner, then the second, a translucent rectangle is drawn, and the picture is saved in `screenshots/` (the overlay hides for a moment so the picture is of your desktop only) |
 | `text_write`, `text_move`, `text_clear` | named text boxes written letter by letter, with a quill; the way the agent talks to you |
 | `type_text` | types into whatever has the keyboard focus (optionally presses Enter) |
+| `key` | a key or a combination (`ctrl+t`, `alt+left`, `escape`, `pagedown`), once or several times |
 | `switch_monitor` | only with two or more monitors: go and work on another one, by name, number or "next" (see below) |
 
 What the agent has drawn and written stays in its context (a list of drawings and text boxes is part of
 every step). Without a request from you in the last ten minutes the agent may not click, drag or type; it can
-only wait, write, draw and take screenshots.
+only wait, write, draw and take screenshots. A click, drag or scroll far outside 0 to 1000 (pixels, or a number that went
+wrong) is not done: the agent is told so and can try again.
+
+On sway-like compositors and KDE Plasma `scroll` and `key` act without the user's keyboard. On Plasma `scroll` moves the
+user's pointer to the place, because KWin gives the wheel to the window under the pointer.
+
+### Trying a model on tasks
+
+`autumn-air --check FILE` measures how well a model does its job without touching the desktop. Each line of the file is
+one step: a picture of a screen, what the user says, and what a good answer does.
+
+```json
+{"image": "desk.png", "say": "open the terminal", "expect": [{"tool": "click", "box": [12, 960, 40, 1000]}], "group": "kde"}
+```
+
+The step is put together by the same code as a real one (prompt, tools, video frames, request), answered by the same
+backend and read by the same parser, so the result is what the program would have done. `box` is where a click counts as
+right (left, top, right, bottom in 0 to 1000). `boxes` is for `highlight` (every box has to overlap its thing by half),
+`to` for the end of a `drag`; `button`, `count` and any other argument have to be the same. `mode` (`video` or
+`screenshots`), `pairs` (pairs of frames), `voice`, `cursor` and `history` describe the step. `--out FILE` keeps every
+answer. The table at the end has a line for each `group`.
 
 ## Several monitors
 

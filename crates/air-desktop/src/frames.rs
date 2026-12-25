@@ -62,7 +62,7 @@ pub struct EncodeCfg {
     pub token_budget: u32,
     /// how the model reads frames (Qwen: video; Gemma 4 and Muse-Glimmer: each frame a picture): fewer frames are useful for a picture reader
     pub reader: air_core::agent::Reader,
-    /// screenshots, not video: the frames are sized the way Autumn Natter sizes its screenshots (`agent::shot_size`) and a step uses only the newest
+    /// screenshots, not video: a step uses only the newest frame (it has the same size as in a video, see `target_size_for`)
     pub shots: bool,
     pub fps: u32,
     /// make the frames on the graphics card (the CPU does it when there is none)
@@ -75,9 +75,10 @@ pub fn target_size(w: u32, h: u32, max_side: u32) -> (u32, u32) {
     target_size_for(w, h, max_side, false, air_core::agent::Reader::Video)
 }
 
-/// The size a frame is made at: for screenshots the size a computer-use tool gives them (whole cells of the model, 1008 pixels at most), else `target_size`'s.
+/// The size a frame is made at, for a video and for screenshots: the screen's own, unless the setting names a longest side. Only Muse-Glimmer's screenshots
+/// are always made smaller (`agent::shot_size`): it cannot read more than 1024 cells of a picture.
 pub fn target_size_for(w: u32, h: u32, max_side: u32, shots: bool, reader: air_core::agent::Reader) -> (u32, u32) {
-    if shots {
+    if shots && reader == air_core::agent::Reader::Muse {
         return air_core::agent::shot_size(w, h, reader.cell());
     }
     if max_side == 0 || max_side >= w.max(h) {
@@ -229,6 +230,24 @@ const SHOT_RATE: f32 = 2.0;
 fn encode_rate(usable_frames: u32, fps_setting: u32) -> f32 {
     let top = fps_setting.max(1) as f32;
     (usable_frames as f32 / 2.0).clamp(4.0f32.min(top), top)
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::target_size_for;
+    use air_core::agent::Reader;
+
+    #[test]
+    fn a_screenshot_has_the_size_of_the_screen() {
+        for reader in [Reader::Video, Reader::Gemma] {
+            for (w, h) in [(1920, 1080), (1280, 720), (1366, 768), (2560, 1440), (3840, 2160)] {
+                assert_eq!(target_size_for(w, h, 0, true, reader), (w, h));
+                assert_eq!(target_size_for(w, h, 0, false, reader), (w, h));
+            }
+        }
+        assert_eq!(target_size_for(1920, 1080, 960, true, Reader::Video), (960, 544), "the setting still makes it smaller");
+        assert_eq!(target_size_for(1920, 1080, 0, true, Reader::Muse), (1008, 560));
+    }
 }
 
 #[cfg(test)]

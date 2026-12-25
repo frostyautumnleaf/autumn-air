@@ -14,7 +14,7 @@ path = "src/main.rs"
 # so the PC needs none of their system libraries (Wayland, PipeWire, ALSA). `desktop` is the overlay, `speech`
 # the microphone and Whisper.
 default = ["desktop", "speech"]
-desktop = ["dep:air-stage", "dep:air-desktop"]
+desktop = ["dep:air-stage", "dep:air-desktop", "dep:resvg"]
 speech = ["desktop", "dep:air-speech"]
 
 [dependencies]
@@ -23,6 +23,7 @@ air-stage = { path = "../air-stage", optional = true }
 air-desktop = { path = "../air-desktop", optional = true }
 air-speech = { path = "../air-speech", optional = true }
 log = "0.4"
+resvg = { version = "0.47", optional = true }
 env_logger = "0.11"
 serde_json = "1"
 chrono = "0.4"

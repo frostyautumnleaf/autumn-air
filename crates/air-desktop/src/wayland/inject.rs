@@ -5,12 +5,13 @@
 //! `WlrPointer` wlroots (sway, Hyprland, ...): zwlr_virtual_pointer_v1 and zwp_virtual_keyboard_v1. This one
 //!              does move the pointer of the seat it is attached to.
 //! `KwinPointer` KDE fake pointer (moves the user's pointer: only chosen on request).
+use air_core::tools::Chord;
 use std::os::fd::AsFd;
 use std::time::Instant;
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle,
     globals::{GlobalList, GlobalListContents, registry_queue_init},
-    protocol::{wl_pointer::{Axis, ButtonState}, wl_registry, wl_seat},
+    protocol::{wl_pointer::{Axis, AxisSource, ButtonState}, wl_registry, wl_seat},
 };
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
@@ -24,6 +25,41 @@ const BTN_RIGHT: u32 = 0x111;
 const KEY_ENTER: u32 = 28;
 const KEY_TAB: u32 = 15;
 const KEY_LEFTSHIFT: u32 = 42;
+const KEY_LEFTCTRL: u32 = 29;
+const KEY_LEFTALT: u32 = 56;
+const KEY_LEFTMETA: u32 = 125;
+/// how far one notch of a wheel scrolls, in the units of wl_pointer.axis
+const NOTCH: f64 = 15.0;
+
+/// the evdev code of a key with a name (`air_core::tools::NAMED_KEYS`)
+pub fn named_key(name: &str) -> Option<u32> {
+    Some(match name {
+        "enter" => KEY_ENTER,
+        "escape" => 1,
+        "tab" => KEY_TAB,
+        "backspace" => 14,
+        "delete" => 111,
+        "insert" => 110,
+        "home" => 102,
+        "end" => 107,
+        "pageup" => 104,
+        "pagedown" => 109,
+        "up" => 103,
+        "down" => 108,
+        "left" => 105,
+        "right" => 106,
+        "space" => 57,
+        "print" => 99,
+        "menu" => 127,
+        "super" => KEY_LEFTMETA,
+        "f11" => 87,
+        "f12" => 88,
+        f => match f.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) {
+            Some(n @ 1..=10) => 58 + n,
+            _ => return None,
+        },
+    })
+}
 
 pub trait Injector {
     fn name(&self) -> &'static str;
@@ -37,6 +73,35 @@ pub trait Injector {
     /// the shift state around a character typed with the shift level of its key
     fn shift(&mut self, on: bool);
     fn keys(&self) -> Option<&KeyMap>;
+    /// Turn the wheel at a place, `dx` notches to the right and `dy` down. The wheel belongs to the pointer, so the user's pointer goes there.
+    fn scroll(&mut self, x: f32, y: f32, dx: i32, dy: i32);
+    /// hold (true) or let go the modifiers of a chord
+    fn modifiers(&mut self, chord: &Chord, on: bool) {
+        for (held, code) in [(chord.ctrl, KEY_LEFTCTRL), (chord.alt, KEY_LEFTALT), (chord.meta, KEY_LEFTMETA), (chord.shift, KEY_LEFTSHIFT)] {
+            if held {
+                self.key(code, on);
+            }
+        }
+    }
+    fn press(&mut self, chord: &Chord) -> Result<(), String> {
+        let Some(km) = self.keys() else { return Err("this input driver has no keyboard".into()) };
+        let mut chord = chord.clone();
+        let mut chars = chord.key.chars();
+        let code = match (named_key(&chord.key), chars.next(), chars.next()) {
+            (Some(code), ..) => code,
+            (None, Some(ch), None) => {
+                let (code, shifted) = km.find(ch).ok_or_else(|| format!("the character {ch:?} is not on the keyboard layout"))?;
+                chord.shift |= shifted;
+                code
+            }
+            _ => return Err(format!("there is no key \"{}\"", chord.key)),
+        };
+        self.modifiers(&chord, true);
+        self.key(code, true);
+        self.key(code, false);
+        self.modifiers(&chord, false);
+        Ok(())
+    }
     fn type_char(&mut self, ch: char) -> Result<(), String> {
         let Some(km) = self.keys() else { return Err("this input driver has no keyboard".into()) };
         match ch {
@@ -70,6 +135,7 @@ pub struct KeyMap {
     map: std::collections::HashMap<char, (u32, bool)>,
     pub keymap_text: String,
     pub shift_mask: u32,
+    masks: Vec<(&'static str, u32)>,
 }
 
 impl KeyMap {
@@ -99,8 +165,16 @@ impl KeyMap {
                 }
             }
         }
-        let shift_idx = km.mod_get_index(xkb::MOD_NAME_SHIFT);
-        Ok(KeyMap { map, keymap_text: km.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1), shift_mask: 1u32 << shift_idx })
+        let mask = |name: &str| match km.mod_get_index(name) {
+            i if i < 32 => 1u32 << i,
+            _ => 0,
+        };
+        let masks = [xkb::MOD_NAME_SHIFT, xkb::MOD_NAME_CTRL, xkb::MOD_NAME_ALT, xkb::MOD_NAME_LOGO].map(|n| (n, mask(n))).to_vec();
+        Ok(KeyMap { map, keymap_text: km.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1), shift_mask: mask(xkb::MOD_NAME_SHIFT), masks })
+    }
+    /// the bit of a modifier in this layout
+    pub fn mask(&self, name: &str) -> u32 {
+        self.masks.iter().find(|(n, _)| *n == name).map_or(0, |(_, m)| *m)
     }
     pub fn find(&self, c: char) -> Option<(u32, bool)> {
         self.map.get(&c).copied()
@@ -208,6 +282,15 @@ impl Injector for KwinTouch {
         self.key(KEY_LEFTSHIFT, on);
     }
     fn keys(&self) -> Option<&KeyMap> { Some(&self.keys) }
+    fn scroll(&mut self, x: f32, y: f32, dx: i32, dy: i32) {
+        self.fake.pointer_motion_absolute(x as f64, y as f64);
+        for (axis, n) in [(Axis::VerticalScroll, dy), (Axis::HorizontalScroll, dx)] {
+            if n != 0 {
+                self.fake.axis(axis as u32, n as f64 * NOTCH);
+            }
+        }
+        self.c.flush();
+    }
 }
 
 pub struct KwinPointer {
@@ -248,6 +331,15 @@ impl Injector for KwinPointer {
         self.key(KEY_LEFTSHIFT, on);
     }
     fn keys(&self) -> Option<&KeyMap> { Some(&self.keys) }
+    fn scroll(&mut self, x: f32, y: f32, dx: i32, dy: i32) {
+        self.fake.pointer_motion_absolute(x as f64, y as f64);
+        for (axis, n) in [(Axis::VerticalScroll, dy), (Axis::HorizontalScroll, dx)] {
+            if n != 0 {
+                self.fake.axis(axis as u32, n as f64 * NOTCH);
+            }
+        }
+        self.c.flush();
+    }
 }
 
 pub struct WlrPointer {
@@ -341,11 +433,31 @@ impl Injector for WlrPointer {
     fn keys(&self) -> Option<&KeyMap> {
         self.vk.as_ref().map(|_| &self.keys)
     }
+    fn scroll(&mut self, x: f32, y: f32, dx: i32, dy: i32) {
+        self.at(x, y);
+        let t = self.c.ms();
+        for (axis, n) in [(Axis::VerticalScroll, dy), (Axis::HorizontalScroll, dx)] {
+            if n != 0 {
+                self.vp.axis_source(AxisSource::Wheel);
+                self.vp.axis_discrete(t, axis, n as f64 * NOTCH, n);
+            }
+        }
+        self.vp.frame();
+        self.c.flush();
+    }
+    /// a virtual keyboard says which modifiers are held in a message of its own; the compositor does not work it out from the keys
+    fn modifiers(&mut self, chord: &Chord, on: bool) {
+        self.prime();
+        let mask = [(chord.shift, xkb::MOD_NAME_SHIFT), (chord.ctrl, xkb::MOD_NAME_CTRL), (chord.alt, xkb::MOD_NAME_ALT), (chord.meta, xkb::MOD_NAME_LOGO)]
+            .iter()
+            .filter(|(held, _)| on && *held)
+            .fold(0, |m, (_, name)| m | self.keys.mask(name));
+        if let Some(vk) = &self.vk {
+            vk.modifiers(mask, 0, 0, 0);
+            self.c.flush();
+        }
+    }
 }
-
-/// scroll is not used by the agent's tools yet
-#[allow(dead_code)]
-fn _axis(_: Axis) {}
 
 /// Choose the driver this desktop offers. `want` forces one ("kwin-touch", "kwin-pointer", "wlr-pointer").
 pub fn connect(want: Option<&str>, desktop_extent: (u32, u32), origin: (f32, f32)) -> Result<Box<dyn Injector>, String> {
@@ -361,5 +473,20 @@ pub fn connect(want: Option<&str>, desktop_extent: (u32, u32), origin: (f32, f32
         None if kde => Ok(Box::new(KwinTouch::connect()?)),
         None if wlr => Ok(Box::new(WlrPointer::connect(desktop_extent, origin)?)),
         None => Err("this compositor offers no way to act as a separate pointer (org_kde_kwin_fake_input or zwlr_virtual_pointer_v1); the agent can still draw and write".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_named_key_has_a_code() {
+        let mut codes: Vec<u32> = air_core::tools::NAMED_KEYS.iter().map(|n| named_key(n).unwrap_or_else(|| panic!("{n}"))).collect();
+        assert_eq!((named_key("f1"), named_key("f10"), named_key("f11")), (Some(59), Some(68), Some(87)));
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes.len(), air_core::tools::NAMED_KEYS.len(), "two names share a key");
+        assert!(named_key("f13").is_none() && named_key("t").is_none());
     }
 }

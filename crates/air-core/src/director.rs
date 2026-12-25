@@ -5,7 +5,7 @@
 //! go, and passes the real input (click, drag, typing, screenshot) to the `Host`, the platform.
 //! It knows nothing about pixels or windows: the stage draws what it leaves behind, so all of it
 //! can be tested without a display.
-use crate::tools::{Button, Op, Step};
+use crate::tools::{Button, Chord, Op, Step};
 use crate::world::{P, Rgba, Stroke, TextBox, World};
 use std::collections::VecDeque;
 
@@ -56,6 +56,13 @@ pub trait Host {
     fn pointer_up(&mut self, p: P, b: Button);
     fn type_text(&mut self, s: &str) -> Result<(), String>;
     fn press_enter(&mut self) -> Result<(), String>;
+    /// turn the wheel at a place by one notch or more (right and down are positive)
+    fn scroll(&mut self, _p: P, _dx: i32, _dy: i32) -> Result<(), String> {
+        Err("this desktop gives no way to scroll".into())
+    }
+    fn press_keys(&mut self, _chord: &Chord) -> Result<(), String> {
+        Err("this desktop gives no way to press keys".into())
+    }
     /// save `rect` (x, y, w, h in desktop pixels) as a picture; the path of the file
     fn screenshot(&mut self, rect: (f32, f32, f32, f32), stem: &str) -> Result<String, String>;
     /// hide (true) or show (false) everything Autumn Air draws on the desktop; used around a screenshot
@@ -153,6 +160,8 @@ enum Act {
     Trace { drawing: String, stroke: u32, pts: Vec<P>, ms: f32 },
     Write { name: String },
     Type { text: Vec<char>, submit: bool },
+    Wheel { dx: i32, dy: i32 },
+    Keys(Chord),
     Mode(CursorMode),
     Fx(Fx),
     GlideDrawing { name: String, to: P },
@@ -371,13 +380,18 @@ impl Director {
         let err = |s: String| Some(format!("error: {s}"));
         match &step.op {
             Op::Wait { ms } => acts.push_back(Act::Sleep(*ms as f32)),
-            Op::Click { p, button } => {
+            Op::Click { p, button, count } => {
                 let to = g.px(*p);
                 acts.push_back(Act::Move { to, ms: None });
                 if *button == Button::Right && !host.right_button_native() {
                     acts.extend([Act::Press(Button::Left), Act::Sleep(720.0), Act::Release(Button::Left)]);
                 } else {
-                    acts.extend([Act::Press(*button), Act::Sleep(70.0), Act::Release(*button)]);
+                    for n in 0..*count {
+                        if n > 0 {
+                            acts.push_back(Act::Sleep(70.0));
+                        }
+                        acts.extend([Act::Press(*button), Act::Sleep(70.0), Act::Release(*button)]);
+                    }
                 }
                 acts.push_back(Act::Sleep(90.0));
             }
@@ -393,6 +407,35 @@ impl Director {
                 acts.extend([Act::Press(b), Act::Sleep(90.0)]);
                 acts.push_back(Act::Follow(pts[1..].iter().map(|(p, ms)| (g.px(*p), (*ms).max(30) as f32)).collect()));
                 acts.extend([Act::Sleep(90.0), Act::Release(b)]);
+            }
+            Op::Scroll { p, dx, dy } => {
+                acts.push_back(Act::Move { to: g.px(*p), ms: None });
+                // one notch after the other, the way a hand turns the wheel: a page follows, and no app takes it for one huge jump
+                for _ in 0..dx.abs().max(dy.abs()) {
+                    acts.extend([Act::Wheel { dx: dx.signum(), dy: dy.signum() }, Act::Sleep(35.0)]);
+                }
+                acts.push_back(Act::Sleep(120.0));
+            }
+            Op::Key { chord, times } => {
+                for _ in 0..*times {
+                    acts.extend([Act::Keys(chord.clone()), Act::Sleep(45.0)]);
+                }
+            }
+            Op::Highlight { drawing, boxes, color } => {
+                for b in boxes {
+                    // a little wider than the thing, so the line does not cover its edge
+                    let pad = (4.0 / g.size.0 * 1000.0, 4.0 / g.size.1 * 1000.0);
+                    let half = (b.size.0 / 2.0 + pad.0, b.size.1 / 2.0 + pad.1);
+                    let (x0, x1) = ((b.mid.0 - half.0).max(0.0), (b.mid.0 + half.0).min(1000.0));
+                    let (y0, y1) = ((b.mid.1 - half.1).max(0.0), (b.mid.1 + half.1).min(1000.0));
+                    let pts = vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+                    let mut path: Vec<P> = pts.iter().map(|p| g.px(*p)).collect();
+                    path.push(path[0]);
+                    let id = world.add_stroke(drawing, Stroke { id: 0, pts, color: *color, thickness: 3.0, closed: true, fill: None, shown: 0.0 });
+                    acts.push_back(Act::Move { to: path[0], ms: None });
+                    acts.push_back(Act::Trace { drawing: drawing.clone(), stroke: id, pts: path, ms: 260.0 });
+                }
+                result = Some(format!("{} box{} drawn in drawing \"{drawing}\"", boxes.len(), if boxes.len() == 1 { "" } else { "es" }));
             }
             Op::Draw { drawing, pts, color, thickness, ms, closed, fill } => {
                 let id = world.add_stroke(drawing, Stroke { id: 0, pts: pts.clone(), color: *color, thickness: *thickness, closed: *closed, fill: *fill, shown: 0.0 });
@@ -696,6 +739,22 @@ impl Director {
                     None
                 }
             }
+            Act::Wheel { dx, dy } => {
+                if !host.input_allowed() {
+                    *blocked = true;
+                } else if let Err(e) = host.scroll(g.global(self.cursor.pos), *dx, *dy) {
+                    *result = Some(format!("error: scrolling failed: {e}"));
+                }
+                Some(dt)
+            }
+            Act::Keys(chord) => {
+                if !host.input_allowed() {
+                    *blocked = true;
+                } else if let Err(e) = host.press_keys(chord) {
+                    *result = Some(format!("error: the key was not pressed: {e}"));
+                }
+                Some(dt)
+            }
             Act::Mode(m) => {
                 self.cursor.mode = *m;
                 if *m == CursorMode::Pointer {
@@ -852,6 +911,14 @@ mod tests {
             self.log.push("enter".into());
             Ok(())
         }
+        fn scroll(&mut self, p: P, dx: i32, dy: i32) -> Result<(), String> {
+            self.log.push(format!("wheel {:.0},{:.0} {dx},{dy}", p.0, p.1));
+            Ok(())
+        }
+        fn press_keys(&mut self, c: &Chord) -> Result<(), String> {
+            self.log.push(format!("keys {}{}", if c.ctrl { "ctrl+" } else { "" }, c.key));
+            Ok(())
+        }
         fn screenshot(&mut self, r: (f32, f32, f32, f32), stem: &str) -> Result<String, String> {
             self.log.push(format!("shot {stem} {:.0}x{:.0}", r.2, r.3));
             Ok(format!("/tmp/{stem}.png"))
@@ -881,6 +948,30 @@ mod tests {
         let (res, log, _) = run(vec![("click", json!({"x": 500, "y": 500}))]);
         assert_eq!(res, vec!["ok"]);
         assert_eq!(log, vec!["down 600,300 Left", "up 600,300 Left"]);
+    }
+
+    #[test]
+    fn a_double_click_the_wheel_and_keys() {
+        let (res, log, _) = run(vec![
+            ("click", json!({"x": 500, "y": 500, "count": 2})),
+            ("scroll", json!({"x": 100, "y": 200, "direction": "down", "steps": 2})),
+            ("key", json!({"keys": "ctrl+t"})),
+            ("key", json!({"keys": "Down", "times": 2})),
+        ]);
+        assert_eq!(res, vec!["ok"; 4]);
+        assert_eq!(log, vec!["down 600,300 Left", "up 600,300 Left", "down 600,300 Left", "up 600,300 Left", "wheel 200,150 0,1", "wheel 200,150 0,1", "keys ctrl+t", "keys down", "keys down"]);
+    }
+
+    #[test]
+    fn highlight_draws_a_box_around_each_thing() {
+        let (res, log, w) = run(vec![("highlight", json!({"boxes": [{"x": 500, "y": 500, "w": 100, "h": 40}, {"x": 995, "y": 5, "w": 10, "h": 10}]}))]);
+        assert_eq!(res, vec!["2 boxes drawn in drawing \"highlight\""]);
+        assert!(log.is_empty(), "nothing is clicked");
+        let d = &w.drawings["highlight"];
+        // 100 x 40 units around the middle and 4 pixels more on every side (the screen is 1000 x 500 pixels)
+        assert_eq!((d.strokes[0].pts[0], d.strokes[0].pts[2]), ((446.0, 472.0), (554.0, 528.0)));
+        assert!(d.strokes[0].closed && d.strokes[0].shown >= 1.0);
+        assert_eq!(d.strokes[1].pts[1], (1000.0, 0.0), "it stays on the screen");
     }
 
     #[test]

@@ -401,14 +401,30 @@ fn host_port(base: &str) -> Result<SocketAddr, String> {
     hp.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or_else(|| format!("cannot find the backend at {base}"))
 }
 
+/// `autumn-air --setup`: install strata-autumn-edition, or build what changed in the copy that is there, and end.
+/// It is Settings > Backend > Install without the window. A copy that is there keeps its source files as they are.
+pub fn setup(cfg: &Config, paths: &Paths, signalled: &AtomicBool) -> Result<(), String> {
+    install_strata(&Setup::new(paths, &cfg.strata), cfg, paths, signalled)?;
+    let ins = air_core::strata::locate(&cfg.strata, paths)?;
+    log::info!("ready: {} with the engine {} and the picture reader {}", ins.root.display(), ins.engine.display(), ins.vision.display());
+    Ok(())
+}
+
 /// Strata is installed and built, or it is made so now: downloaded into the Autumn Air folder (the default
 /// config directory) and compiled, the same as Settings > Backend > Install, with the progress in the log.
 fn ensure_strata(cfg: &Config, paths: &Paths, signalled: &AtomicBool) -> Result<(), String> {
     let setup = Setup::new(paths, &cfg.strata);
-    if matches!(setup.snapshot().state, State::Installed | State::UpToDate | State::UpdateAvailable(_)) {
-        return Ok(());
+    match setup.snapshot().state {
+        State::Installed | State::UpToDate | State::UpdateAvailable(_) => Ok(()),
+        _ => install_strata(&setup, cfg, paths, signalled),
     }
-    log::info!("server: strata-autumn-edition is not {} yet; installing it into {} (this takes a while: it compiles the engine for your graphics card)", if setup.snapshot().state == State::NotInstalled { "installed" } else { "built" }, paths.root.join(air_core::strata_setup::FOLDER).display());
+}
+
+fn install_strata(setup: &Setup, cfg: &Config, paths: &Paths, signalled: &AtomicBool) -> Result<(), String> {
+    match air_core::strata::find_root(&cfg.strata, paths) {
+        Some(root) => log::info!("building strata-autumn-edition in {} (the first time takes a while: it compiles the engine for your graphics card)", root.display()),
+        None => log::info!("strata-autumn-edition is not installed yet; installing it into {} (this takes a while: it compiles the engine for your graphics card)", paths.root.join(air_core::strata_setup::FOLDER).display()),
+    }
     setup.start(Op::Install, &cfg.strata, false);
     let (mut step, mut shown) = (String::new(), -1i32);
     let mut last_line = Instant::now();
@@ -440,16 +456,16 @@ fn ensure_strata(cfg: &Config, paths: &Paths, signalled: &AtomicBool) -> Result<
 }
 
 /// a model started, or why not
-struct Started {
-    backend: Option<Backend>,
-    base: String,
-    name: String,
-    label: String,
+pub(crate) struct Started {
+    pub backend: Option<Backend>,
+    pub base: String,
+    pub name: String,
+    pub label: String,
 }
 
 /// Start the model the settings name, and wait until it answers. `Ok(None)`: the server was stopped meanwhile.
 /// `progress` hears what is going on (the install, the loading).
-fn start_backend(cfg: &mut Config, paths: &Paths, external: Option<&str>, signalled: &AtomicBool, progress: &dyn Fn(&str)) -> Result<Option<Started>, String> {
+pub(crate) fn start_backend(cfg: &mut Config, paths: &Paths, external: Option<&str>, signalled: &AtomicBool, progress: &dyn Fn(&str)) -> Result<Option<Started>, String> {
     let model = if external.is_some() { None } else { Some(choose_model(cfg, paths)?) };
     if let Some(m) = &model {
         cfg.model.path = Some(m.path.clone());

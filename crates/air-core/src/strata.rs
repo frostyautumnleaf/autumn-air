@@ -34,8 +34,33 @@ pub fn gemma_engine(root: &Path) -> PathBuf {
     root.join("build-gemma/strata-gemma")
 }
 
+/// The most tokens one picture may take. Strata's own limit is 4096, which would shrink a 4K screenshot (8160 tokens) to fit; this is enough for a
+/// 5120 x 2880 screen at its own size. The reader only takes the memory of the pictures it gets.
+const PICTURE_TOKENS: u32 = 16384;
+
 fn first_existing(c: &[PathBuf]) -> Option<PathBuf> {
     c.iter().find(|p| p.exists()).cloned()
+}
+
+/// What is made from a model file (the tokenizer pack, Qwen4's index into the file) is kept in a folder with the model's name. When a new model was
+/// saved under an old name the folder describes a file that is gone: it is emptied, so everything in it is made again.
+fn drop_stale_pack(pack_root: &Path, model: &Path) {
+    let Ok(m) = std::fs::metadata(model) else { return };
+    let time = |m: &std::fs::Metadata| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let now = format!("{} bytes, changed at {}\n", m.len(), time(&m));
+    let stamp = pack_root.join("made-from.txt");
+    let stale = match std::fs::read_to_string(&stamp) {
+        Ok(made) => made != now,
+        // a pack of an earlier Autumn Air has no stamp: it is good when it was made after the model
+        Err(_) => std::fs::metadata(pack_root).is_ok_and(|p| time(&p) < time(&m)),
+    };
+    if stale {
+        log::info!("{} is a new file under a known name: its Strata pack is made again", model.display());
+        let _ = std::fs::remove_dir_all(pack_root);
+    }
+    if std::fs::create_dir_all(pack_root).is_ok() {
+        let _ = std::fs::write(&stamp, now);
+    }
 }
 
 /// the folders that may hold strata-autumn-edition, best first: the setting, `STRATA_ROOT`, the copy Autumn Air
@@ -128,6 +153,7 @@ pub fn prepare(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths)
     let stem = model.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "model".into());
     let safe: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
     let pack_root = paths.strata().join("packs").join(&safe);
+    drop_stale_pack(&pack_root, &model.path);
     let pack = pack_root.join("tokenizer");
     if !pack.join("vocab.json").exists() {
         std::fs::create_dir_all(&pack_root).map_err(|e| e.to_string())?;
@@ -158,7 +184,7 @@ pub fn prepare(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Paths)
         "gpus_asked": true,
         "host": "127.0.0.1",
         "open_browser": false,
-        "vision": {"exe": ins.vision, "mmproj": mmproj, "model": model.path, "gpu": true}
+        "vision": {"exe": ins.vision, "mmproj": mmproj, "model": model.path, "gpu": true, "max_tokens": PICTURE_TOKENS}
     });
     if cards.len() > 1 {
         // one layer range per card, placed by each card's free memory
@@ -213,6 +239,7 @@ fn prepare_qwen4(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
     let safe = safe_name(model);
     let root = paths.strata().join("packs").join(&safe);
     let (pack, profile) = (root.join("pack"), root.join("expert-profile.bin"));
+    drop_stale_pack(&root, &model.path);
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     if !pack.join("index.txt").exists() {
         log::info!("making the Strata pack of {safe} (a small index beside the model files)");
@@ -281,7 +308,7 @@ fn prepare_qwen4(cfg: &StrataCfg, ins: &Install, model: &ModelInfo, paths: &Path
         "gpus_asked": true,
         "host": "127.0.0.1",
         "open_browser": false,
-        "vision": {"exe": ins.vision, "mmproj": mmproj, "model": model.path, "gpu": true}
+        "vision": {"exe": ins.vision, "mmproj": mmproj, "model": model.path, "gpu": true, "max_tokens": PICTURE_TOKENS}
     });
     if cards.len() > 1 {
         run["layer_split"] = json!(cfg.layer_split);
