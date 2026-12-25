@@ -815,7 +815,12 @@ impl Frontend for App {
         }
         let x = (self.center.0 - w as f32 / 2.0).clamp(0.0, (sw - w as f32).max(0.0));
         let y = (self.center.1 - h as f32 / 2.0).clamp(0.0, (sh - h as f32).max(0.0));
-        Tick { stage_damage, ui: UiLayout { size: (w, h), pos: (x, y), keyboard: self.ui.wants_keyboard() }, quit: self.quit, switch: self.desk.req.take() }
+        // The agent's pictures show what is behind the companion, so its clicks go there too. The companion lets them through from a little before the
+        // cursor reaches it until the button is up; the user's clicks reach it at any other time.
+        let c = self.director.cursor.pos;
+        let near = c.0 > x - 40.0 && c.0 < x + w as f32 + 40.0 && c.1 > y - 40.0 && c.1 < y + h as f32 + 40.0;
+        let click_through = near && self.director.pointing() && air_desktop::wayland::companion_hidden();
+        Tick { stage_damage, ui: UiLayout { size: (w, h), pos: (x, y), keyboard: self.ui.wants_keyboard(), click_through }, quit: self.quit, switch: self.desk.req.take() }
     }
 
     fn stage_render(&mut self, rect: IRect, scale: f32, out: &mut Pixmap) {

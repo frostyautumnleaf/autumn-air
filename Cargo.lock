@@ -42,6 +42,7 @@ dependencies = [
  "bytemuck",
  "core-foundation",
  "core-graphics",
+ "env_logger",
  "jpeg-decoder",
  "jpeg-encoder",
  "libc",

@@ -110,9 +110,11 @@ click:
 - **Confirm the sensitive ones**: sending, buying, deleting, installing, anything that enters
   credentials. The agent should ask in the companion's bubble first.
 - **Verify after acting.** Take a fresh screenshot and check the result before the next step.
-- **The overlay is visible to screen capture on Wayland** (no per-window exclusion in the portal
-  that I could verify). Tell the model its own cursor and companion are in the frame. Windows
-  can hide it (`SetWindowDisplayAffinity`), and macOS has `sharingType = .none`.
+- **The model sees the agent's cursor and drawings, not the companion.** The companion is a window
+  of its own, and only that one is left out of the capture: KWin 6.6 and newer can
+  (`src/wayland/kwin.rs`), wlroots compositors cannot. Windows has `SetWindowDisplayAffinity`, macOS
+  an excluded window in ScreenCaptureKit's filter. See "The companion is not in the model's
+  pictures" in PROGRAM.md.
 - **Keyboard goes to the focused window.** A touch tap can focus the target, then typing follows.
   There is no separate agent keyboard, so typing needs the user to be idle.
 
@@ -120,7 +122,8 @@ click:
 
 - **Overlay (compile-checked).** `src/windows`: layered popup window with `WS_EX_LAYERED`,
   `WS_EX_TRANSPARENT`, `WS_EX_TOPMOST`, `WS_EX_TOOLWINDOW`, `WS_EX_NOACTIVATE`, per-pixel alpha
-  through `UpdateLayeredWindow`, and `WDA_EXCLUDEFROMCAPTURE` to stay out of recordings.
+  through `UpdateLayeredWindow`, and `WDA_EXCLUDEFROMCAPTURE` for a window that has to stay out of
+  recordings (the companion's; not the one with the cursor and the drawings).
 - **Input (compile-checked).** Touch injection (`InitializeTouchInjection`, `InjectTouchInput`).
   Verify that the user's cursor does not jump, and that elevated windows need UIAccess.
   Also available: UI Automation `Invoke` (rung 1).
@@ -134,7 +137,8 @@ click:
   Accessibility `AXPress` there.
 - **Overlay (not built).** A borderless clear `NSWindow`, level above normal windows,
   `ignoresMouseEvents = true`, `collectionBehavior = canJoinAllSpaces | fullScreenAuxiliary |
-  stationary`, `sharingType = .none`. In Tauri: `transparent`, `always_on_top`,
+  stationary`; the companion in a window of its own, left out of the capture by ScreenCaptureKit's
+  filter (`sharingType = .none` is reported to be ignored since macOS 15). In Tauri: `transparent`, `always_on_top`,
   `set_ignore_cursor_events(true)`, `macOSPrivateApi`.
 - Screen capture needs the Screen Recording permission.
 

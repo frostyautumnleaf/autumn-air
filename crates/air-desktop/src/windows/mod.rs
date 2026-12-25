@@ -92,8 +92,9 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    /// `hide_from_capture`: keep the overlay out of screenshots and screen recordings
-    /// (WDA_EXCLUDEFROMCAPTURE, Windows 10 2004+), so the model does not see its own cursor.
+    /// `hide_from_capture`: keep this window out of screenshots and screen recordings (WDA_EXCLUDEFROMCAPTURE, Windows 10 2004 and newer; the
+    /// capture shows what is behind it). Only for a window of its own for the companion: the model has to see its cursor, text boxes and
+    /// drawings. An older Windows would paint the window black in the capture, so leave the companion in the pictures there.
     pub fn new(w: u32, h: u32, hide_from_capture: bool) -> Result<Self, String> {
         let (w, h) = (w as i32, h as i32);
         unsafe {
@@ -152,7 +153,7 @@ impl Overlay {
 pub fn run_demo(plan: Plan, seconds: Option<f32>, cursor_svg: &str, hotspot: (f32, f32), accent: (u8, u8, u8), mut input: Option<Box<dyn AgentInput>>) -> Result<(), String> {
     set_dpi_aware();
     let art = Sprite::from_svg(cursor_svg)?;
-    let mut overlay = Overlay::new(PANEL, PANEL, true)?;
+    let mut overlay = Overlay::new(PANEL, PANEL, false)?;
     let mut driver = ActionDriver::new();
     let (start, end) = (Instant::now(), seconds.unwrap_or(plan.duration()));
     while overlay.pump() {

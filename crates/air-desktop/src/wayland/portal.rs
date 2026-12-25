@@ -85,6 +85,11 @@ fn run(fps: u32, cfg: EncodeCfg, clock: Clock, feed: Arc<Feed>, token_file: Path
         Ok::<_, String>((Got { node: stream.pipe_wire_node_id(), fd }, session, proxy))
     })?;
     *sh.note.lock().unwrap() = String::new();
+    // before the first picture: the user keeps seeing the companion, the agent does not
+    let hidden = rt.block_on(super::kwin::hide());
+    if let Err(e) = &hidden {
+        log::warn!("the companion stays in the agent's pictures: {e}");
+    }
 
     // PipeWire runs on its own thread; this one keeps the portal session (and its D-Bus connection) alive
     let (sh2, node, fd) = (sh.clone(), got.node, got.fd);
@@ -96,16 +101,21 @@ fn run(fps: u32, cfg: EncodeCfg, clock: Clock, feed: Arc<Feed>, token_file: Path
                 *sh2.error.lock().unwrap() = e;
             }
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string());
     rt.block_on(async {
-        while !sh.stop.load(Ordering::Relaxed) && !pw_thread.is_finished() {
+        while !sh.stop.load(Ordering::Relaxed) && pw_thread.as_ref().is_ok_and(|t| !t.is_finished()) {
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
         let _ = session.close().await;
         drop(proxy);
     });
-    let _ = pw_thread.join();
-    Ok(())
+    let ended = pw_thread.map(|t| {
+        let _ = t.join();
+    });
+    if hidden.is_ok() {
+        rt.block_on(super::kwin::show());
+    }
+    ended
 }
 
 struct Fmt {

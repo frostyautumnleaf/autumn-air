@@ -31,7 +31,7 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"], optional = true }
 pipewire = { version = "0.10", optional = true }
-tokio = { version = "1", features = ["rt", "time"], optional = true }
+tokio = { version = "1", features = ["rt", "time", "sync"], optional = true }
 xkbcommon = "0.8"
 memmap2 = "0.9"
 rustix = { version = "1", features = ["fs", "shm"] }
@@ -48,3 +48,4 @@ libc = "0.2.191"
 
 [dev-dependencies]
 jpeg-decoder = "0.3"
+env_logger = "0.11"

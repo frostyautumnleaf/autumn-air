@@ -236,6 +236,34 @@ The video part is a `video_frames` content part (`[{"t": seconds, "jpeg": base64
 strata-autumn-edition for this. Frames come from the compositor (wlr-screencopy on sway-like compositors; on
 KDE and GNOME the screen sharing portal, which asks you once) and are never stored.
 
+### The companion is not in the model's pictures
+
+You see the companion at the top of your screen; the model gets the screen without it, with what is behind it in its
+place (video and screenshots mode). The agent's own cursor, its text boxes, drawings and highlights stay in the picture.
+
+| desktop | the companion in the model's pictures |
+| --- | --- |
+| KDE Plasma 6.6 and newer | left out |
+| older Plasma | still there (KWin cannot leave a window out); the log says so |
+| sway, Hyprland and other compositors with wlr-screencopy | still there; the log says so |
+| Windows, macOS | the program does not capture the screen there yet; the system can leave the companion's window out |
+
+On Plasma (`crates/air-desktop/src/wayland/kwin.rs`) the companion is a window of its own beside the full-screen one with the
+cursor and the drawings. KWin draws a shared screen separately from the monitor and skips windows marked `excludeFromCapture`. A
+program cannot mark its own window, so Autumn Air gives KWin a small script over D-Bus that does. The frames keep their
+size, their rate and their way through the graphics card, and KWin draws one window less in them; starting a capture takes
+5 to 40 ms longer (0.7 s when another program's script has the number KWin gives ours).
+
+- The mark counts for **every** screenshot and recording on the PC. While the agent runs, the companion (and its panel) is also
+  missing from your own; it is back after Stop.
+- The model can now see, and click, what is behind the companion. While the agent presses, drags or scrolls there, the companion
+  lets the click through; your own clicks reach it at any other time.
+- wlroots compositors have no way to leave a window out, and Hyprland and niri can only paint it black. A black box, or a guess
+  at what is behind, would tell the model something untrue about your screen, so there the picture stays as the screen is.
+
+`cargo run --release -p air-desktop --example companioncheck -- TOKEN_FILE` checks all this on real frames of the desktop it is
+started on.
+
 ### The video is made and read on the GPU
 
 From the screen to the model's patch embeddings the pixels stay on the graphics card; the processor only moves
@@ -336,6 +364,7 @@ starts there (`--monitor NAME` does the same from the command line).
 | --- | --- | --- | --- | --- | --- |
 | overlay (companion, cursor, drawings) | yes | yes | no layer-shell | prototype only | prototype only |
 | screen capture | wlr-screencopy | portal + PipeWire (asks once) | portal | not wired in | not wired in |
+| the companion left out of the model's pictures | not possible | yes (Plasma 6.6 and newer) | no overlay | not wired in | not wired in |
 | the agent's own pointer | moves the one pointer of the seat (virtual pointer) | separate touch device (right click = long press) | not available | prototype | prototype |
 | typing | virtual keyboard | fake input keyboard | not available | prototype | prototype |
 

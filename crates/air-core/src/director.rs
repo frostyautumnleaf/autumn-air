@@ -243,6 +243,10 @@ impl Director {
     pub fn busy(&self) -> bool {
         self.batch.is_some() || !self.queued.is_empty()
     }
+    /// the step that is carried out now still has to press, let go of a button or turn the wheel
+    pub fn pointing(&self) -> bool {
+        self.batch.as_ref().and_then(|b| b.cur.as_ref()).is_some_and(|r| r.acts.iter().any(|a| matches!(a, Act::Press(_) | Act::Release(_) | Act::Wheel { .. })))
+    }
     pub fn submit(&mut self, id: u64, steps: Vec<Step>) {
         self.queued.push_back((id, steps));
     }
@@ -922,6 +926,27 @@ mod tests {
         fn screenshot(&mut self, r: (f32, f32, f32, f32), stem: &str) -> Result<String, String> {
             self.log.push(format!("shot {stem} {:.0}x{:.0}", r.2, r.3));
             Ok(format!("/tmp/{stem}.png"))
+        }
+    }
+
+    #[test]
+    fn pointing_covers_every_press_and_nothing_else() {
+        let calls = [("text_write", json!({"name": "main", "text": "hi", "x": 10, "y": 10}), false), ("click", json!({"x": 500, "y": 60}), true), ("scroll", json!({"x": 500, "y": 60, "direction": "down"}), true)];
+        for (name, args, points) in calls {
+            let mut d = Director::new(Geometry { origin: (0.0, 0.0), size: (1000.0, 500.0) }, Box::new(EstimatedMetrics));
+            let (mut w, mut h) = (World::default(), Rec::default());
+            d.submit(1, vec![parse_call(name, &args).unwrap()]);
+            // ticks it said so before the first event reached the desktop
+            let mut ahead = 0;
+            while d.busy() {
+                let before = d.pointing();
+                let sent = h.log.len();
+                d.tick(1.0 / 60.0, &mut w, &mut h);
+                assert!(before || h.log.len() == sent, "{name}: an event nobody was told about");
+                ahead += (before && h.log.is_empty()) as u32;
+            }
+            assert_eq!(ahead > 3, points, "{name}: {ahead}");
+            assert!(!d.pointing());
         }
     }
 

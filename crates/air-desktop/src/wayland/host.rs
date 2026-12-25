@@ -39,6 +39,8 @@ pub struct UiLayout {
     /// top-left corner on the monitor, logical pixels
     pub pos: (f32, f32),
     pub keyboard: bool,
+    /// clicks go to what is behind the companion: the agent, whose pictures do not show the companion, is about to click there
+    pub click_through: bool,
 }
 
 pub struct Tick {
@@ -166,7 +168,7 @@ struct App {
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     input: UiInput,
-    layout_applied: Option<(u32, u32, i32, i32, bool)>,
+    layout_applied: Option<(u32, u32, i32, i32, bool, bool)>,
     desired_ui: (u32, u32),
     last: Instant,
     ui_accum: f32,
@@ -315,12 +317,14 @@ impl App {
         // the companion window: size, place, keyboard
         let (w, h) = tick.ui.size;
         self.desired_ui = (w, h);
-        let key = (w, h, tick.ui.pos.0.round() as i32, tick.ui.pos.1.round() as i32, tick.ui.keyboard);
+        let key = (w, h, tick.ui.pos.0.round() as i32, tick.ui.pos.1.round() as i32, tick.ui.keyboard, tick.ui.click_through);
         if let Some(ui) = self.ui.as_ref() {
             if self.layout_applied != Some(key) {
                 ui.layer.set_size(w, h);
                 ui.layer.set_margin(key.3, 0, 0, key.2);
                 ui.layer.set_keyboard_interactivity(if key.4 { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
+                let nothing = if key.5 { Region::new(&self.compositor).ok() } else { None };
+                ui.layer.wl_surface().set_input_region(nothing.as_ref().map(|r| r.wl_region()));
                 ui.layer.commit();
                 self.layout_applied = Some(key);
             }

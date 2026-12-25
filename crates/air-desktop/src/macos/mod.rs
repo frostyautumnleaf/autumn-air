@@ -10,9 +10,12 @@
 //!
 //! The overlay is an NSWindow (borderless, clear, level above `.screenSaver`-free
 //! `.statusBar`, `ignoresMouseEvents = true`, `collectionBehavior = canJoinAllSpaces |
-//! fullScreenAuxiliary | stationary`, `sharingType = .none` to stay out of screenshots); in a
+//! fullScreenAuxiliary | stationary`); in a
 //! Tauri app that is `transparent + always_on_top + set_ignore_cursor_events(true)` with
 //! `macOSPrivateApi` enabled. See docs/DESKTOP_PRESENCE.md.
+//! The companion needs a window of its own, so that the model's pictures can leave it out and still show the cursor, the text boxes and the
+//! drawings: list that window in `SCContentFilter(display:excludingWindows:)` when the capture is written
+//! (ScreenCaptureKit). `sharingType = .none` is not enough: developers report that ScreenCaptureKit ignores it since macOS 15.
 //! Compile-checked from Linux only. Not run on a Mac yet.
 use crate::input::AgentInput;
 use core_graphics::{
